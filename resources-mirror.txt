@@ -1,0 +1,1 @@
+https://huggingface.co/datasets/resokrisz/quillmc-resources/resolve/main/quillmc-resources-26.3.tar.gz

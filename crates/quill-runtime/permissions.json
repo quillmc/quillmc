@@ -1,0 +1,57 @@
+{
+  "groups": {
+    "vip": {
+      "name": "vip",
+      "weight": 10,
+      "permissions": [
+        {
+          "node": "server.fly",
+          "value": true
+        }
+      ],
+      "parents": [],
+      "prefix": "[VIP] ",
+      "suffix": null
+    },
+    "default": {
+      "name": "default",
+      "weight": 0,
+      "permissions": [],
+      "parents": [],
+      "prefix": null,
+      "suffix": null
+    }
+  },
+  "users": {
+    "12345": {
+      "uuid": 12345,
+      "username": "Player_12345",
+      "primary_group": "default",
+      "groups": [
+        "default",
+        "vip"
+      ],
+      "permissions": [
+        {
+          "node": "custom.special",
+          "value": true
+        }
+      ],
+      "prefix": null,
+      "suffix": null,
+      "is_op": false
+    },
+    "9999": {
+      "uuid": 9999,
+      "username": "Player_9999",
+      "primary_group": "default",
+      "groups": [
+        "default"
+      ],
+      "permissions": [],
+      "prefix": "[Admin] ",
+      "suffix": null,
+      "is_op": false
+    }
+  }
+}
