@@ -577,6 +577,25 @@ impl LevelTicks {
         self.already_run.push(tick);
         Ok(Some(tick))
     }
+    pub fn to_run_len(&self) -> usize {
+        self.to_run.len()
+    }
+    pub fn to_run_chunks(&self) -> Vec<(i32, i32)> {
+        let mut chunks: Vec<(i32, i32)> = self
+            .to_run
+            .iter()
+            .map(|t| (t.pos.x >> 4, t.pos.z >> 4))
+            .collect();
+        chunks.sort_unstable();
+        chunks.dedup();
+        chunks
+    }
+    pub fn take_to_run(&mut self) -> Vec<ScheduledTick> {
+        self.to_run_set.clear();
+        let items: Vec<_> = self.to_run.drain(..).collect();
+        self.already_run.extend(items.iter().copied());
+        items
+    }
     pub fn finish_tick(&mut self) -> Result<(), TickError> {
         if !self.collecting {
             return Err(TickError::NotCollecting);

@@ -140,6 +140,8 @@ pub(super) struct TickTiming {
 #[derive(Default)]
 pub(super) struct Levels {
     parked: HashMap<Dim, Parked>,
+    custom_parked: HashMap<String, Parked>,
+    pub(super) active_custom: Option<String>,
     /// The levels whose open the mods heard (`native_level_load`), each to
     /// be told closed once.
     heard_open: Vec<Dim>,
@@ -149,6 +151,8 @@ impl Levels {
     /// Clear every parked level and dimensions recorded as heard open.
     pub(super) fn clear(&mut self) {
         self.parked.clear();
+        self.custom_parked.clear();
+        self.active_custom = None;
         self.heard_open.clear();
     }
 
@@ -247,6 +251,79 @@ impl Levels {
 
 impl Game<'_> {
     /// A new level for `dim`, opened from the save (`MinecraftServer.createLevels`).
+    fn open_custom_level(&self, world_name: &str, dim: Dim, seed: u64) -> Result<Parked> {
+        let custom_root = self.world_root.join("custom").join(world_name);
+        let _ = std::fs::create_dir_all(&custom_root);
+        let (streaming, save, locator) = super::world_loading::make_streaming(
+            &self.res,
+            &self.pack,
+            &self.options,
+            &self.settings,
+            &custom_root,
+            dim,
+            self.level_shapes.get(dim.id()),
+            seed as i64,
+            &self.level.enabled_features,
+        )?;
+        let mut world = World::new(self.res.facts().air, seed as i64);
+        world.attachments = save.load_attachments();
+        world.shape = self.level_shapes.get(dim.id());
+        world.fast_lava = self.dimension_type_of(dim).fast_lava;
+        let tickets = ChunkTickets::with_saved_portal(save.load_portal_tickets());
+        Ok(Parked {
+            world,
+            streaming,
+            locator,
+            save,
+            block_ticks: Ticks::new(seed as i32),
+            tick_chunks: Default::default(),
+            tickets,
+            random_tick_sections: Default::default(),
+            level_events: Vec::new(),
+            portal_states: HashMap::new(),
+            falling: Default::default(),
+            paintings: Vec::new(),
+            item_frames: Vec::new(),
+            armor_stands: Default::default(),
+            cushions: Vec::new(),
+            others: Vec::new(),
+            fangs: Default::default(),
+            boats: Default::default(),
+            carts: Default::default(),
+            jukebox_sounds: HashMap::new(),
+            bolts: Vec::new(),
+            crystals: Vec::new(),
+            dragon: None,
+            breath_clouds: Vec::new(),
+            tridents: Default::default(),
+            rockets: Default::default(),
+            ominous_spawners: Vec::new(),
+            tnts: Default::default(),
+            hoppers: HashMap::new(),
+            mobs: Default::default(),
+            knot_ids: HashMap::new(),
+            projectiles: Default::default(),
+            dropped: Default::default(),
+            orbs: Default::default(),
+            persist: Default::default(),
+            lectern_pulses: Vec::new(),
+            lid_openers: HashMap::new(),
+            lan_events: Vec::new(),
+            lan_block_events: Vec::new(),
+            lan_entity_events: Vec::new(),
+            lan_critical_hits: Vec::new(),
+            lan_states: Default::default(),
+            anims: Default::default(),
+            raiding: Default::default(),
+            sculk: Default::default(),
+            creaking: Default::default(),
+            spawn_scratch: Default::default(),
+            idle: 0,
+            border: self.load_border(dim),
+            border_sent: None,
+        })
+    }
+
     fn open_level(&self, dim: Dim) -> Result<Parked> {
         let (streaming, save, locator) = super::world_loading::make_streaming(
             &self.res,
@@ -490,7 +567,7 @@ impl Game<'_> {
         if self.options.execution_role.is_client() {
             return Ok(());
         }
-        if target != self.dim {
+        if target != self.dim || self.levels.active_custom.is_some() {
             let (mut p, opened) = match self.levels.parked.remove(&target) {
                 Some(p) => (p, false),
                 None => (self.open_level(target)?, true),
@@ -525,11 +602,75 @@ impl Game<'_> {
             }
             p.idle = 0;
             let left = std::mem::replace(&mut self.dim, target);
-            self.levels.parked.insert(left, p);
+            if let Some(custom_name) = self.levels.active_custom.take() {
+                self.levels.custom_parked.insert(custom_name, p);
+            } else {
+                self.levels.parked.insert(left, p);
+            }
             if opened {
                 // The new streaming's radius and meshing options.
                 self.apply_settings();
                 // A mod's tickets held for the level while it was closed.
+                self.native_chunk_tickets_opened();
+                self.native_level_opened(target);
+            }
+        }
+        let host = match host {
+            Some(h) => Some(h),
+            None => self.lan.as_mut(),
+        };
+        if let Some(h) = host {
+            h.hub.set_dimension(target.id());
+        }
+        Ok(())
+    }
+
+    pub(super) fn enter_custom_level(
+        &mut self,
+        mut host: Option<&mut LanHost>,
+        world_name: &str,
+        target: Dim,
+        seed: u64,
+    ) -> Result<()> {
+        if self.options.execution_role.is_client() {
+            return Ok(());
+        }
+        if self.levels.active_custom.as_deref() != Some(world_name) {
+            let (mut p, opened) = match self.levels.custom_parked.remove(world_name) {
+                Some(p) => (p, false),
+                None => (self.open_custom_level(world_name, target, seed)?, true),
+            };
+            p.world.game_time = self.world.game_time;
+            p.world.day_time = self.world.day_time;
+            p.world.end_clock = self.world.end_clock;
+            p.world.weather = self.world.weather;
+            p.world.health_rules = self.world.health_rules;
+            p.world.watched = std::mem::take(&mut self.world.watched);
+            self.swap_level(&mut p);
+            let states = match host.as_deref_mut() {
+                Some(h) => Some(&mut h.states),
+                None => self.lan.as_mut().map(|h| &mut h.states),
+            };
+            if let Some(states) = states {
+                std::mem::swap(states, &mut p.lan_states);
+            }
+            match host.as_deref_mut() {
+                Some(h) => std::mem::swap(&mut h.border_sent, &mut p.border_sent),
+                None => {
+                    if let Some(h) = self.lan.as_mut() {
+                        std::mem::swap(&mut h.border_sent, &mut p.border_sent);
+                    }
+                }
+            }
+            p.idle = 0;
+            let left = std::mem::replace(&mut self.dim, target);
+            if let Some(prev_custom) = self.levels.active_custom.replace(world_name.to_string()) {
+                self.levels.custom_parked.insert(prev_custom, p);
+            } else {
+                self.levels.parked.insert(left, p);
+            }
+            if opened {
+                self.apply_settings();
                 self.native_chunk_tickets_opened();
                 self.native_level_opened(target);
             }

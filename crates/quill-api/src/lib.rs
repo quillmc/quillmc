@@ -17,7 +17,7 @@ pub mod virtual_world;
 pub mod world;
 
 pub use ai::{GoalSelector, PathfinderGoal};
-pub use command::{Command, CommandSender};
+pub use command::{Command, CommandArg, CommandArgValue, CommandSender};
 pub use event::*;
 pub use item::ItemStack;
 pub use map::MapCanvas;

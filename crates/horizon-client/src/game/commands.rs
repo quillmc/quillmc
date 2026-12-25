@@ -2590,6 +2590,27 @@ impl Game<'_> {
     }
     /// BlockStateArgument -> registry state.
     pub(super) fn block_state(&self, b: &BlockInput) -> R<BlockStateId> {
+        if let Some(id) = quill_runtime::resolve_custom_block(&b.id) {
+            let base = self
+                .pack
+                .assets
+                .registry
+                .state(horizon_world::registry::BlockStateId(id))
+                .ok_or_else(|| err("argument.block.id.invalid", &[&b.id]))?;
+            let mut state = base.clone();
+            for (k, v) in &b.properties {
+                if !state.properties.contains_key(k) {
+                    return Err(err("argument.block.property.unknown", &[&b.id, k]));
+                }
+                state.properties.insert(k.clone(), v.clone());
+            }
+            return self
+                .pack
+                .assets
+                .registry
+                .resolve(&state)
+                .map_err(|_| err("argument.block.id.invalid", &[&b.id]));
+        }
         let state = horizon_world::chunk::BlockState {
             name: b.id.clone(),
             properties: b.properties.iter().cloned().collect(),

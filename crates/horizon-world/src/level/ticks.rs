@@ -86,6 +86,37 @@ impl Ticks {
             capture: None,
         }
     }
+    pub fn new_capturing(random_tick_seed: i32) -> Self {
+        let mut ticks = Self::new(random_tick_seed);
+        ticks.capture = Some(Vec::new());
+        ticks
+    }
+    pub fn set_handling_tick(&mut self, handling: bool) {
+        self.handling_tick = handling;
+    }
+    pub fn merge_captured(&mut self, game_time: i64, mut other: Self) {
+        if let Some(captured) = other.capture.take() {
+            for tick in captured {
+                let scheduled = ScheduledTick {
+                    kind: TickTypeId(tick.kind),
+                    pos: tick.pos,
+                    trigger_tick: game_time.wrapping_add(i64::from(tick.delay)),
+                    priority: TickPriority::Normal,
+                    sub_tick_order: self.next_sub_tick(),
+                };
+                if tick.fluid {
+                    let _ = self.fluids.schedule(scheduled);
+                } else {
+                    let _ = self.blocks.schedule(scheduled);
+                }
+            }
+        }
+        for event in other.block_events {
+            self.queue_block_event(event);
+        }
+        self.torch_toggles.extend(other.torch_toggles);
+        self.comparator_outputs.extend(other.comparator_outputs);
+    }
     /// Register a loaded chunk's saved block and fluid ticks.
     pub fn add_chunk(
         &mut self,

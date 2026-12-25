@@ -18,6 +18,17 @@ use horizon_world::{
 #[inline(never)]
 pub fn native_living_heal(entity: u32, amount: &mut f32, cancel: &mut bool) {
     crate::native_client_hooks::living_heal(entity, amount, cancel);
+    if !*cancel && quill_runtime::on_entity_regain_health(entity as i32, amount) {
+        *cancel = true;
+    }
+    quill_runtime::on_raw_event(
+        "EntityRegainHealth",
+        serde_json::json!({
+            "entity": entity,
+            "amount": *amount,
+            "cancelled": *cancel,
+        }),
+    );
 }
 
 impl PlayerMotion {

@@ -925,6 +925,22 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_block_grow(self, mod_api::mods(), dimension, pos, from, to, cancel);
+        if !*cancel && quill_runtime::on_block_grow(pos, 0) {
+            *cancel = true;
+        }
+        if !*cancel && quill_runtime::on_structure_grow(pos, to) {
+            *cancel = true;
+        }
+        quill_runtime::on_raw_event(
+            "StructureGrow",
+            serde_json::json!({
+                "dimension": dimension,
+                "pos": pos,
+                "from": from,
+                "to": to,
+                "cancelled": *cancel,
+            }),
+        );
     }
     /// `EntityBlock.newBlockEntity` with the actual placed state. The first
     /// entity supplied owns the result. No response means no new entity.
@@ -1030,6 +1046,7 @@ impl GameLevel<'_> {
         new: &mut i32,
     ) {
         mod_api::dispatch_block_redstone(self, mod_api::mods(), dimension, pos, old, new);
+        quill_runtime::on_block_redstone([pos.x, pos.y, pos.z], old, *new);
     }
 
     /// A non-persistent leaf block at distance 7 is about to decay at `pos`.
@@ -1079,6 +1096,11 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_block_fade(self, mod_api::mods(), dimension, pos, from, to, cancel);
+        if !*cancel
+            && quill_runtime::on_block_fade([pos.x, pos.y, pos.z], to.0 as i32)
+        {
+            *cancel = true;
+        }
     }
 
     /// Precipitation is about to form or add to a block at `pos`. `from` and
@@ -1094,6 +1116,11 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_block_form(self, mod_api::mods(), dimension, pos, from, to, cancel);
+        if !*cancel
+            && quill_runtime::on_block_form([pos.x, pos.y, pos.z], to.0 as i32)
+        {
+            *cancel = true;
+        }
     }
 
     /// The Ender Dragon fight is about to place its first dragon egg at `pos`.
@@ -1145,6 +1172,15 @@ impl GameLevel<'_> {
         canceled: &mut bool,
     ) {
         mod_api::dispatch_block_spread(self, mod_api::mods(), dimension, kind, from, to, canceled);
+        if !*canceled
+            && quill_runtime::on_block_spread(
+                [from.x, from.y, from.z],
+                [to.x, to.y, to.z],
+                kind,
+            )
+        {
+            *canceled = true;
+        }
     }
 
     /// On an authoritative server, fire is about to be placed at `pos` by
@@ -1169,6 +1205,9 @@ impl GameLevel<'_> {
             cause,
             cancel,
         );
+        if !*cancel && quill_runtime::on_block_ignite([pos.x, pos.y, pos.z], cause, player) {
+            *cancel = true;
+        }
     }
 
     /// On an authoritative server, fire is about to burn the block at `pos`
@@ -1181,6 +1220,9 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_block_burn(self, mod_api::mods(), dimension, pos, cancel);
+        if !*cancel && quill_runtime::on_block_burn([pos.x, pos.y, pos.z]) {
+            *cancel = true;
+        }
     }
 
     /// A player is tuning a note block on the authoritative server, not in
@@ -1318,6 +1360,16 @@ impl GameLevel<'_> {
             destroy,
             canceled,
         );
+        if !*canceled {
+            let moved: Vec<[i32; 3]> = push.iter().map(|b| [b.x, b.y, b.z]).collect();
+            if quill_runtime::on_block_piston_move(
+                [piston.x, piston.y, piston.z],
+                !push.is_empty(),
+                &moved,
+            ) {
+                *canceled = true;
+            }
+        }
     }
     /// The redstone signal the block `state` at `pos` gives on its `face`, the
     /// side that touches the block reading it: `BlockState.getDirectSignal`
@@ -2431,6 +2483,13 @@ impl Game<'_> {
         claimed: &mut bool,
     ) {
         mod_api::dispatch_interact_entity(self, mod_api::mods(), entity, kind, stack, claimed);
+        if !*claimed {
+            let uuid = horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid());
+            let name = self.acting_player_name();
+            if quill_runtime::on_player_interact_entity(uuid, name, entity, 0) {
+                *claimed = true;
+            }
+        }
     }
     /// An item's fallback on a living native Mob, after ordinary entity
     /// interactions and `native_interact_entity` passed. The exact packet
@@ -3273,6 +3332,10 @@ impl Game<'_> {
     /// its block changes. API 17.
     pub(super) fn native_block_entity_tick(&mut self, pos: [i32; 3], entity: &mut ModBlockEntity) {
         mod_api::dispatch_block_entity_tick(self, mod_api::mods(), pos, entity);
+        quill_runtime::on_raw_event(
+            "BlockEntityTick",
+            serde_json::json!({ "pos": pos }),
+        );
     }
     /// A consumable's effect of a mod's own kind: the item's `on_consume_effects`
     /// entry is of a type in a namespace of its own, and the loader kept it
@@ -3299,6 +3362,10 @@ impl Game<'_> {
         tag: &mut Option<Compound>,
     ) {
         mod_api::dispatch_block_entity_update_tag(mod_api::mods(), pos, entity, tag);
+        quill_runtime::on_raw_event(
+            "BlockEntityUpdateTag",
+            serde_json::json!({ "pos": pos }),
+        );
     }
     /// May `stack` go into slot `slot` of the mod block entity at `pos`
     /// (`entity`, read only), put in through `face` (none when no face is
@@ -4244,6 +4311,7 @@ impl Game<'_> {
         to: [f64; 3],
     ) {
         mod_api::dispatch_vehicle_moved(self, mod_api::mods(), player, kind, from, to);
+        quill_runtime::on_vehicle_move(0, from, to);
     }
     /// A player opens one of the game's own menus (`ServerPlayer.openMenu`; the
     /// job of NeoForge's `PlayerContainerEvent.Open`, which comes after the
@@ -4270,6 +4338,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_container_opened(self, mod_api::mods(), player, name, kind, pos, cancel);
+        if !*cancel && quill_runtime::on_inventory_open(player, name, 0) {
+            *cancel = true;
+        }
     }
     /// A creative-mode player sets a slot of their inventory from the
     /// creative screen (`ServerGamePacketListenerImpl.handleSetCreativeModeSlot`):
@@ -4333,6 +4404,9 @@ impl Game<'_> {
             to,
             cancel,
         );
+        if !*cancel && quill_runtime::on_player_game_mode_change(player, name, to as u8) {
+            *cancel = true;
+        }
     }
     /// `player` (`name`) changed dimension (NeoForge's
     /// `PlayerChangedDimensionEvent`): `from` and `to` are dimension ids
@@ -4380,6 +4454,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_player_toggle_flight(self, mod_api::mods(), player, name, flying, cancel);
+        if !*cancel && quill_runtime::on_player_toggle_flight(player, name, flying) {
+            *cancel = true;
+        }
     }
     /// A guest's client changed sneaking in its player input packet, after the hub applied the new state.
     /// The guest's state is swapped in. Server-side. 351.
@@ -4423,6 +4500,14 @@ impl Game<'_> {
             lines,
             cancel,
         );
+        if !*cancel {
+            let mut arr: [String; 4] = std::array::from_fn(|i| lines.get(i).cloned().unwrap_or_default());
+            if quill_runtime::on_sign_change(player, name, pos, &mut arr, front) {
+                *cancel = true;
+            } else {
+                *lines = arr.to_vec();
+            }
+        }
     }
     /// A command a player typed (NeoForge's `CommandEvent`, before
     /// `Commands.performCommand` runs it), without its slash: any command,
@@ -4623,6 +4708,15 @@ impl Game<'_> {
     /// answer, on a server. 174.
     pub(super) fn native_resource_pack_status(&mut self, player: u128, name: &str, status: i32) {
         mod_api::dispatch_resource_pack_status(self, mod_api::mods(), player, name, status);
+        quill_runtime::on_player_resource_pack_status(player, name, status);
+        quill_runtime::on_raw_event(
+            "PlayerResourcePackStatus",
+            serde_json::json!({
+                "player": player.to_string(),
+                "name": name,
+                "status": status,
+            }),
+        );
     }
     /// A server player places a hanging entity: an item frame
     /// (`minecraft:item_frame`, `minecraft:glow_item_frame`), a painting
@@ -4706,6 +4800,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_bucket_empty(self, mod_api::mods(), player, name, pos, fluid, cancel);
+        if quill_runtime::on_player_bucket_empty(player, name, pos[0], pos[1], pos[2], fluid) {
+            *cancel = true;
+        }
     }
     /// TNT at `pos` is about to be lit (primed): a flint and steel or a fire
     /// charge on it, fire burning it, a redstone signal, an arrow, or a
@@ -4831,10 +4928,14 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_player_bed_enter(self, mod_api::mods(), player, name, pos, cancel);
+        if !*cancel && quill_runtime::on_player_bed_enter(player, name, pos) {
+            *cancel = true;
+        }
     }
     /// while a guest packet is handled. 252.
     pub(super) fn native_player_bed_leave(&mut self, player: u128, name: &str, pos: [i32; 3]) {
         mod_api::dispatch_player_bed_leave(self, mod_api::mods(), player, name, pos);
+        quill_runtime::on_player_bed_leave(player, name, pos);
     }
     /// A server player's book edit or signing packet is about to be applied.
     /// `pages` is its page count; `signing` means the packet has a title. Set
@@ -4879,6 +4980,9 @@ impl Game<'_> {
             off_hand,
             cancel,
         );
+        if quill_runtime::on_player_shear_entity(player, name, entity_id, off_hand) {
+            *cancel = true;
+        }
     }
     /// A server player completed an advancement, after progress was recorded.
     /// Helpers looking up the guest through `self.lan` may find nothing during
@@ -4890,6 +4994,7 @@ impl Game<'_> {
         advancement: &str,
     ) {
         mod_api::dispatch_player_advancement_done(self, mod_api::mods(), player, name, advancement);
+        quill_runtime::on_player_advancement_done(player, name, advancement);
     }
     /// A criterion of a server player's advancement was granted or revoked,
     /// after its progress changed and before any completion rewards, except
@@ -4914,6 +5019,16 @@ impl Game<'_> {
             advancement,
             criterion,
             granted,
+        );
+        quill_runtime::on_raw_event(
+            "PlayerAdvancementProgress",
+            serde_json::json!({
+                "player": player.to_string(),
+                "name": name,
+                "advancement": advancement,
+                "criterion": criterion,
+                "granted": granted,
+            }),
         );
     }
     /// A statistic is about to be awarded to a server player, before its count
@@ -4949,6 +5064,7 @@ impl Game<'_> {
     /// Server-side. 260.
     pub(super) fn native_player_exp_change(&mut self, player: u128, name: &str, amount: &mut i32) {
         mod_api::dispatch_player_exp_change(self, mod_api::mods(), player, name, amount);
+        quill_runtime::on_player_exp_change(player, name, amount);
     }
     /// A server player's experience points are about to change through
     /// `Player.giveExperiencePoints` (NeoForge's `PlayerXpEvent.XpChange`): an
@@ -5061,6 +5177,11 @@ impl Game<'_> {
             cause,
             cancel,
         );
+        if !*cancel
+            && quill_runtime::on_player_portal(player, name, from_dimension, to_dimension, cause)
+        {
+            *cancel = true;
+        }
     }
     /// A server player launched with a riptide trident, after the velocity,
     /// spin attack and grounded lift have been applied. The player's state is
@@ -5149,6 +5270,7 @@ impl Game<'_> {
     /// were changed. Server-side. 198.
     pub(super) fn native_brewing_complete(&self, pos: [i32; 3]) {
         mod_api::dispatch_brewing_complete(self, mod_api::mods(), pos);
+        let _ = quill_runtime::on_brew(pos);
     }
     /// An item was placed on a campfire at `pos` and began cooking. 202.
     pub(super) fn native_campfire_start(&self, pos: [i32; 3], item: &str) {
@@ -5758,6 +5880,16 @@ impl Game<'_> {
         to: [f64; 3],
     ) {
         mod_api::dispatch_entity_teleport(self, mod_api::mods(), dimension, entity, from, to);
+        quill_runtime::on_entity_teleport(entity as i32, from, to);
+        quill_runtime::on_raw_event(
+            "EntityTeleport",
+            serde_json::json!({
+                "dimension": dimension,
+                "entity": entity,
+                "from": from,
+                "to": to,
+            }),
+        );
     }
 
     /// A server entity finished its portal wait and is beginning to leave
@@ -5777,6 +5909,7 @@ impl Game<'_> {
         kind: &str,
     ) {
         mod_api::dispatch_projectile_launch(self, mod_api::mods(), player, name, entity, kind);
+        let _ = quill_runtime::on_projectile_launch(entity as i32, None);
     }
 
     /// A player bow or crossbow launched an arrow with `force`, after the
@@ -5789,6 +5922,7 @@ impl Game<'_> {
         force: f32,
     ) {
         mod_api::dispatch_entity_shoot_bow(self, mod_api::mods(), player, name, projectile, force);
+        let _ = quill_runtime::on_entity_shoot_bow(0, projectile as i32, force);
     }
 
     /// A player is about to nock `bow` with `hand` (`BowItem.use`, NeoForge's
@@ -5865,6 +5999,12 @@ impl Game<'_> {
     /// 234.
     pub(super) fn native_item_spawn(&mut self, entity: u32, item: &str, count: i32, pos: [f64; 3]) {
         mod_api::dispatch_item_spawn(self, mod_api::mods(), entity, item, count, pos);
+        let _ = quill_runtime::on_item_spawn(
+            entity as i32,
+            self.pack.item_renderer.item_id(item),
+            count,
+            pos,
+        );
     }
 
     /// A mob became tamed after its owner and persistent state were set.
@@ -5890,11 +6030,20 @@ impl Game<'_> {
     /// 227.
     pub(super) fn native_furnace_burn(&self, pos: [i32; 3], fuel: &str) {
         mod_api::dispatch_furnace_burn(self, mod_api::mods(), pos, fuel);
+        let _ = quill_runtime::on_furnace_burn(
+            pos,
+            self.pack.item_renderer.item_id(fuel),
+        );
     }
     /// A furnace finished smelting `item` into `result` at `pos`. Server-side.
     /// 229.
     pub(super) fn native_furnace_smelt(&self, pos: [i32; 3], item: &str, result: &str) {
         mod_api::dispatch_furnace_smelt(self, mod_api::mods(), pos, item, result);
+        let _ = quill_runtime::on_furnace_smelt(
+            pos,
+            self.pack.item_renderer.item_id(item),
+            self.pack.item_renderer.item_id(result),
+        );
     }
     /// A server player took an output from a furnace at `pos`; `item` is the
     /// output item id and `count` is how many were taken. The player's state is
@@ -5920,6 +6069,13 @@ impl Game<'_> {
         levels: i32,
     ) {
         mod_api::dispatch_enchant_item(self, mod_api::mods(), player, name, pos, item, levels);
+        let _ = quill_runtime::on_enchant_item(
+            player,
+            name,
+            self.pack.item_renderer.item_id(&item.item),
+            item.count as i32,
+            levels,
+        );
     }
     /// Enchanting offers were calculated for a server player at `pos`. Change `costs` before they are sent to the menu. 291.
     pub(super) fn native_prepare_item_enchant(
@@ -6045,6 +6201,28 @@ impl Game<'_> {
         result: &mut Option<ItemStack>,
     ) {
         mod_api::dispatch_prepare_item_craft(self, mod_api::mods(), player, name, pos, result);
+        let mut qres = result.as_ref().map(|s| {
+            quill_api::item::ItemStack::new(
+                self.pack.item_renderer.item_id(&s.item),
+                s.count as i32,
+            )
+        });
+        quill_runtime::on_prepare_item_craft(player, name, &mut qres);
+        match qres {
+            None => *result = None,
+            Some(qs) => {
+                if let Some(item_name) = self.pack.item_renderer.item_name(qs.item_id) {
+                    let current_id = result
+                        .as_ref()
+                        .map(|s| self.pack.item_renderer.item_id(&s.item));
+                    if current_id != Some(qs.item_id) {
+                        *result = Some(ItemStack::new(item_name, qs.count.max(1) as u32));
+                    } else if let Some(existing) = result.as_mut() {
+                        existing.count = qs.count.max(1) as u32;
+                    }
+                }
+            }
+        }
     }
     /// A server player selected trade `index` from `villager` in the trading menu. 302.
     pub(super) fn native_trade_select(
@@ -6074,6 +6252,9 @@ impl Game<'_> {
             thundering,
             cancel,
         );
+        if !*cancel && quill_runtime::on_weather_change(dimension, raining) {
+            *cancel = true;
+        }
     }
 
     /// The server changed its thunder state through `/weather`. Set `cancel`
@@ -6086,6 +6267,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_thunder_change(self, mod_api::mods(), dimension, thundering, cancel);
+        if !*cancel && quill_runtime::on_thunder_change(dimension, thundering) {
+            *cancel = true;
+        }
     }
 
     /// A server lightning bolt is about to be created. `cause` is `weather`,
@@ -6099,6 +6283,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_lightning_strike(self, mod_api::mods(), player, pos, cause, cancel);
+        if !*cancel && quill_runtime::on_lightning_strike(self.dim.id(), pos) {
+            *cancel = true;
+        }
     }
 
     /// Enough players have slept through the night in level `dimension`
@@ -6193,6 +6380,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_time_skip(self, mod_api::mods(), dimension, from, to, cause, cancel);
+        if !*cancel && quill_runtime::on_time_skip(dimension, from, to) {
+            *cancel = true;
+        }
     }
 
     /// Possible natural spawns at a server position (NeoForge's
@@ -6251,6 +6441,7 @@ impl Game<'_> {
     /// already in the world. 286.
     pub(super) fn native_portal_create(&mut self, dimension: &str, pos: [i32; 3]) {
         mod_api::dispatch_portal_create(self, mod_api::mods(), dimension, pos);
+        let _ = quill_runtime::on_portal_create(dimension, pos);
     }
 
     /// A village siege found a spawn position on the server. Set `canceled`
@@ -6295,6 +6486,7 @@ impl Game<'_> {
     /// flushed before returning. 306.
     pub(super) fn native_world_saved(&mut self, wait: bool) {
         mod_api::dispatch_world_saved(self, mod_api::mods(), wait);
+        quill_runtime::on_world_save(self.dim.id());
     }
 
     /// Entities from `chunk` finished loading into the server world. `count`
@@ -6344,6 +6536,15 @@ impl Game<'_> {
     /// or set `cancel` to drop it. 201.
     pub(super) fn native_broadcast_message(&self, line: &mut Text, cancel: &mut bool) {
         mod_api::dispatch_broadcast_message(self, mod_api::mods(), line, cancel);
+        if !*cancel {
+            let orig = line.plain();
+            let mut msg = orig.clone();
+            if quill_runtime::on_broadcast_message(&mut msg) {
+                *cancel = true;
+            } else if msg != orig {
+                *line = Text::literal(msg);
+            }
+        }
     }
 
     /// NeoForge's `ClientChatReceivedEvent`: a chat line from the server is
@@ -6488,6 +6689,9 @@ impl Game<'_> {
             attacker,
             cancel,
         );
+        if !*cancel {
+            quill_runtime::on_entity_death(entity as i32, 0);
+        }
     }
 
     /// A mob is about to convert into another type (NeoForge's
@@ -6604,6 +6808,17 @@ impl Game<'_> {
             to,
             cancel,
         );
+        if !*cancel
+            && quill_runtime::on_entity_change_block(
+                entity.map(|id| id as i32).unwrap_or(0),
+                player,
+                pos,
+                from,
+                to,
+            )
+        {
+            *cancel = true;
+        }
     }
 
     /// A mob (`entity`, its `kind`) is about to change the block at `pos` from
@@ -6630,6 +6845,17 @@ impl Game<'_> {
             to,
             cancel,
         );
+        if !*cancel
+            && quill_runtime::on_entity_change_block(
+                entity as i32,
+                None,
+                pos,
+                from,
+                to,
+            )
+        {
+            *cancel = true;
+        }
     }
     /// A mob changed a block at `pos`, after the new state was applied.
     /// 214.
@@ -6795,6 +7021,7 @@ impl Game<'_> {
     /// usual. Server-side, including the single-player server. 332.
     pub(super) fn native_explosion_prime(&mut self, center: [f64; 3], radius: f32) {
         mod_api::dispatch_explosion_prime(self, mod_api::mods(), center, radius);
+        let _ = quill_runtime::on_explosion_prime(radius);
     }
     /// A dropped item entity reached its 6000-tick lifetime and is about to be
     /// removed (Bukkit's `ItemDespawnEvent`). 335.
@@ -6806,6 +7033,7 @@ impl Game<'_> {
         pos: [f64; 3],
     ) {
         mod_api::dispatch_item_despawn(self, mod_api::mods(), entity, item, count, pos);
+        let _ = quill_runtime::on_item_despawn(entity as i32, pos);
     }
     /// A mob is about to drop `count` of `item` at `pos` (Bukkit's
     /// `EntityDropItemEvent`). 330.
@@ -6834,6 +7062,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_vehicle_damage(self, mod_api::mods(), kind, damage, cancel);
+        if !*cancel && quill_runtime::on_vehicle_damage(damage) {
+            *cancel = true;
+        }
     }
     /// A boat or minecart was created at `pos`, after it joined the level.
     /// `kind` is the vehicle type. Server-side. 336.
@@ -6845,6 +7076,7 @@ impl Game<'_> {
     /// 338.
     pub(super) fn native_vehicle_destroy(&mut self, kind: &str, pos: [f64; 3]) {
         mod_api::dispatch_vehicle_destroy(self, mod_api::mods(), kind, pos);
+        let _ = quill_runtime::on_vehicle_destroy();
     }
     /// A guest sent the server's current `PlayerInput` flags, after they were applied to the hub. The guest's state is swapped in. Server-side. 343.
     pub(super) fn native_player_input(&mut self, player: u128, name: &str, flags: i32) {
@@ -6862,6 +7094,7 @@ impl Game<'_> {
     /// swapped in unless they were already removed in the same poll. 345.
     pub(super) fn native_player_kicked(&mut self, player: u128, name: &str, reason: &str) {
         mod_api::dispatch_player_kicked(self, mod_api::mods(), player, name, reason);
+        let _ = quill_runtime::on_player_kick(player, name, reason);
     }
     /// A server player's experience level changed, after the new level was applied. 347.
     pub(super) fn native_player_level_change(
@@ -6872,6 +7105,7 @@ impl Game<'_> {
         to: i32,
     ) {
         mod_api::dispatch_player_level_change(self, mod_api::mods(), player, name, from, to);
+        quill_runtime::on_player_level_change(player, name, from, to);
     }
     /// A line the dedicated server's console is about to run
     /// (`DedicatedServer.handleConsoleInputs`), before vanilla's commands, the
@@ -7614,6 +7848,9 @@ impl Game<'_> {
             target_mob,
             cancel,
         );
+        if !*cancel && quill_runtime::on_entity_target(entity as i32, target_mob.map(|m| m as i32)) {
+            *cancel = true;
+        }
     }
     /// `native_interact_entity` with the hand: a player right-clicks the entity `entity`
     /// (`Entity.getId`) of type `kind` with `hand` (NeoForge's
@@ -8327,6 +8564,24 @@ impl Game<'_> {
             source,
             blocks,
         );
+        if source.is_none() {
+            let bpos = [
+                center[0].floor() as i32,
+                center[1].floor() as i32,
+                center[2].floor() as i32,
+            ];
+            if quill_runtime::on_block_explode(bpos, blocks) {
+                blocks.clear();
+            }
+        } else if quill_runtime::on_entity_explode(
+            source.map(|s| s.0 as i32).unwrap_or(-1),
+            dimension,
+            center,
+            0.0,
+            blocks,
+        ) {
+            blocks.clear();
+        }
     }
     /// An explosion at `center` in `dimension` is about to hurt and push `entities`, the ids of
     /// the entities in its reach (players aside: `native_living_incoming_damage` hears them),
@@ -8376,6 +8631,20 @@ impl Game<'_> {
         canceled: &mut bool,
     ) {
         mod_api::dispatch_fill_bucket(self, mod_api::mods(), stack, pos, canceled);
+        if stack.item.as_ref() == "bucket" {
+            let uuid = horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid());
+            let name = self.acting_player_name().to_string();
+            if quill_runtime::on_player_bucket_fill(
+                uuid,
+                &name,
+                pos[0],
+                pos[1],
+                pos[2],
+                &stack.item,
+            ) {
+                *canceled = true;
+            }
+        }
     }
     /// A player attacks the entity `entity` (`Entity.getId`) of type `kind`
     /// (`minecraft:item_frame`, `minecraft:cow`, `minecraft:player`) standing
@@ -8473,6 +8742,7 @@ impl Game<'_> {
     /// tells. Server-side. API 57.
     pub(super) fn native_chunk_unload(&mut self, dimension: &str, chunk: [i32; 2]) {
         mod_api::dispatch_chunk_unload(self, mod_api::mods(), dimension, chunk);
+        quill_runtime::on_chunk_unload(dimension, chunk[0], chunk[1]);
     }
     /// `player` (`name`) joined the game (NeoForge's
     /// `PlayerLoggedInEvent`): placed in the world and listed in
@@ -8517,6 +8787,14 @@ impl Game<'_> {
         directory: &std::path::Path,
     ) {
         mod_api::dispatch_player_save_to_file(self, mod_api::mods(), player, name, directory);
+        quill_runtime::on_raw_event(
+            "PlayerSaveToFile",
+            serde_json::json!({
+                "player": player.to_string(),
+                "name": name,
+                "directory": directory.to_string_lossy(),
+            }),
+        );
     }
     /// A player was loaded from the world's save (NeoForge's
     /// `PlayerEvent.LoadFromFile`, `PlayerList.loadPlayerData`): their `.dat`
@@ -8533,6 +8811,14 @@ impl Game<'_> {
         directory: &std::path::Path,
     ) {
         mod_api::dispatch_player_load_from_file(self, mod_api::mods(), player, name, directory);
+        quill_runtime::on_raw_event(
+            "PlayerLoadFromFile",
+            serde_json::json!({
+                "player": player.to_string(),
+                "name": name,
+                "directory": directory.to_string_lossy(),
+            }),
+        );
     }
     /// A player's data was copied to their new player (NeoForge's
     /// `PlayerEvent.Clone`, from `ServerPlayer.restoreFrom`): `was_death` is
@@ -8543,6 +8829,14 @@ impl Game<'_> {
     /// cancellable.
     pub(super) fn native_player_clone(&mut self, player: u128, name: &str, was_death: bool) {
         mod_api::dispatch_player_clone(self, mod_api::mods(), player, name, was_death);
+        quill_runtime::on_raw_event(
+            "PlayerClone",
+            serde_json::json!({
+                "player": player.to_string(),
+                "name": name,
+                "was_death": was_death,
+            }),
+        );
     }
     /// The number of players with the mod container at `pos` of `dimension`
     /// open went from `previous` to `viewers` (vanilla's
@@ -8804,6 +9098,7 @@ impl Game<'_> {
         natural: bool,
     ) {
         mod_api::dispatch_mob_spawned(self, mod_api::mods(), dimension, kind, pos, natural);
+        let _ = quill_runtime::on_creature_spawn(0, kind, dimension, pos, natural);
     }
     /// An entity leaves the server level `dimension` (NeoForge's
     /// `EntityLeaveLevelEvent`): vanilla's `onTrackingEnd`, when it is removed
@@ -8856,6 +9151,12 @@ impl Game<'_> {
             loaded_from_disk,
             canceled,
         );
+        if !loaded_from_disk
+            && !*canceled
+            && quill_runtime::on_entity_spawn(entity as i32, kind, dimension, pos)
+        {
+            *canceled = true;
+        }
     }
     /// An entity mounts or dismounts a vehicle (NeoForge's `EntityMountEvent`, posted from
     /// `Entity.startRiding` and `removeVehicle`): `entity` of type `kind` (`minecraft:player`,
@@ -8892,6 +9193,16 @@ impl Game<'_> {
             mounting,
             canceled,
         );
+        if !*canceled {
+            let cancel = if mounting {
+                quill_runtime::on_vehicle_enter(vehicle as i32, entity as i32)
+            } else {
+                quill_runtime::on_vehicle_exit(vehicle as i32, entity as i32)
+            };
+            if cancel {
+                *canceled = true;
+            }
+        }
     }
     /// Whether a mod listens to `native_entity_tick_pre` and `native_entity_tick_post`: a mod
     /// that hooks them hooks this one too and sets `listened` (HEAD, `*listened = true`).
@@ -9060,6 +9371,16 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_item_damaged(self, mod_api::mods(), player, name, item, amount, cancel);
+        quill_runtime::on_raw_event(
+            "ItemDamaged",
+            serde_json::json!({
+                "player": player.to_string(),
+                "name": name,
+                "item": item,
+                "amount": *amount,
+                "cancelled": *cancel,
+            }),
+        );
     }
     /// `player` threw `count` of `item` (`Player.drop`: the drop key, a
     /// menu's throw...), not what scatters when they die. It only hears.
@@ -9102,6 +9423,22 @@ impl Game<'_> {
     /// furnace's result. Server-side. API 161.
     pub(super) fn native_item_crafted(&mut self, player: u128, recipe: &str, stack: &ItemStack) {
         mod_api::dispatch_item_crafted(self, mod_api::mods(), player, recipe, stack);
+        let _ = quill_runtime::on_craft_item(
+            player,
+            "",
+            Some(recipe),
+            self.pack.item_renderer.item_id(&stack.item),
+            stack.count as i32,
+        );
+        quill_runtime::on_raw_event(
+            "RecipeCrafted",
+            serde_json::json!({
+                "player": player.to_string(),
+                "recipe": recipe,
+                "item_id": self.pack.item_renderer.item_id(&stack.item),
+                "count": stack.count,
+            }),
+        );
     }
     /// The food level of the server player `player` (`name`) is about to change
     /// from `from` to `to` (Bukkit's `FoodLevelChangeEvent`):
@@ -9123,6 +9460,9 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_food_level_changed(self, mod_api::mods(), player, name, from, to, cancel);
+        if !*cancel && quill_runtime::on_food_level_change(player, name, *to) {
+            *cancel = true;
+        }
     }
     /// Whether a mod hears `native_experience_orb_pickup`: set `listened`
     /// (a HEAD injection), or the server skips swapping the player in for it,
@@ -9269,6 +9609,7 @@ impl Game<'_> {
         amplifier: i32,
     ) {
         mod_api::dispatch_mob_effect_added(self, mod_api::mods(), effect, entity, amplifier);
+        let _ = quill_runtime::on_entity_potion_effect(entity.unwrap_or(-1), 0, 0, amplifier);
     }
     /// `LivingEntity.hurtServer`, past its guards (invulnerable, dead, fire
     /// with fire resistance), is about to hurt entity `entity` of type `kind`
@@ -9303,6 +9644,52 @@ impl Game<'_> {
             amount,
             canceled,
         );
+        if !*canceled && quill_runtime::on_entity_damage(entity, amount) {
+            *canceled = true;
+        }
+        if damage_type.contains("fire")
+            || damage_type.contains("lava")
+            || damage_type.contains("hot")
+            || damage_type.contains("campfire")
+        {
+            if !*canceled && quill_runtime::on_entity_combust(entity) {
+                *canceled = true;
+            }
+            if causing > 0 && !*canceled && quill_runtime::on_entity_combust_by_entity(entity, causing) {
+                *canceled = true;
+            }
+            quill_runtime::on_raw_event(
+                "EntityCombust",
+                serde_json::json!({
+                    "entity": entity,
+                    "kind": kind,
+                    "causing": causing,
+                    "direct": direct,
+                }),
+            );
+            if causing > 0 {
+                quill_runtime::on_raw_event(
+                    "EntityCombustByEntity",
+                    serde_json::json!({
+                        "entity": entity,
+                        "causing": causing,
+                    }),
+                );
+            }
+        }
+        if !*canceled {
+            if causing > 0 {
+                if quill_runtime::on_entity_damage_by_entity(causing, entity, amount) {
+                    *canceled = true;
+                }
+            } else if direct > 0 {
+                if quill_runtime::on_entity_damage_by_entity(direct, entity, amount) {
+                    *canceled = true;
+                }
+            } else if quill_runtime::on_entity_damage_by_block(entity, amount) {
+                *canceled = true;
+            }
+        }
     }
     /// `LivingEntity.actuallyHurt` is about to take `amount` from entity
     /// `entity`'s health (NeoForge's `LivingDamageEvent.Pre`), once armour
@@ -9530,6 +9917,15 @@ impl Game<'_> {
             at,
             canceled,
         );
+        if !*canceled
+            && quill_runtime::on_projectile_hit(
+                projectile as i32,
+                entity.map(|e| e as i32),
+                Some(block),
+            )
+        {
+            *canceled = true;
+        }
     }
 
     /// `Block.stepOn` for a mod block, on its authoritative server level.
@@ -10406,6 +10802,11 @@ impl Game<'_> {
         let previous = self.world.block(pos[0], pos[1], pos[2]);
         let changed =
             self.with_level(|b, level, ticks| b.set_block(level, ticks, at, state, flags));
+        if changed {
+            quill_runtime::clear_custom_block_pos(pos);
+        }
+        let cached = self.world.block(pos[0], pos[1], pos[2]);
+        quill_runtime::set_block_cache(pos[0], pos[1], pos[2], cached.0 as i32);
         let new = self.res.facts().get(state).name.clone();
         let landed = self.world.block(pos[0], pos[1], pos[2]);
         let needs_entity = !self.world.block_entities.stateful_entity(landed.0)
@@ -10695,6 +11096,10 @@ impl Game<'_> {
         if let Some(log) = self.world.block_log.as_mut() {
             log.push((pos[0], pos[1], pos[2]));
         }
+        quill_runtime::on_raw_event(
+            "BlockEntitySync",
+            serde_json::json!({ "pos": pos }),
+        );
     }
     /// Playing, with nothing over the world: keys and zoom apply.
     pub(super) fn native_playing(&self) -> bool {
@@ -11603,7 +12008,36 @@ impl Game<'_> {
         }
         let dimension = self.dim.id();
         for (x, z, new) in loaded {
+            if quill_runtime::cached_plugin_count() > 0 {
+                for y in -64..320 {
+                    for bz in 0..16 {
+                        for bx in 0..16 {
+                            let state = self.world.block(x * 16 + bx, y, z * 16 + bz);
+                            if state.0 != 0 {
+                                quill_runtime::set_block_cache(
+                                    x * 16 + bx,
+                                    y,
+                                    z * 16 + bz,
+                                    state.0 as i32,
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            if new {
+                let blocks = quill_runtime::on_chunk_generate(dimension, x, z);
+                for (bx, by, bz, state_id) in blocks {
+                    self.native_set_block(
+                        dimension,
+                        [x * 16 + bx as i32, by as i32 - 64, z * 16 + bz as i32],
+                        horizon_world::registry::BlockStateId(state_id),
+                        2,
+                    );
+                }
+            }
             self.native_chunk_load(dimension, [x, z], new);
+            quill_runtime::on_chunk_load(dimension, x, z, new);
         }
         for chunk in unloaded {
             self.native_chunk_unload(dimension, [chunk.x, chunk.z]);

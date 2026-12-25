@@ -365,6 +365,9 @@ impl BlockEntities {
         self.asleep.clear();
         self.map.iter_mut()
     }
+    pub fn iter(&self) -> impl Iterator<Item = (&Pos, &BlockEntity)> {
+        self.map.iter()
+    }
     pub fn values_mut(&mut self) -> impl Iterator<Item = &mut BlockEntity> {
         self.asleep.clear();
         self.map.values_mut()

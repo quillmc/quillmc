@@ -40,6 +40,13 @@ pub(super) struct Pending {
     pub(super) copied: HashMap<[i32; 3], (String, Compound)>,
 }
 impl Pending {
+    pub(super) fn merge(&mut self, other: Self) {
+        self.shulker.extend(other.shulker);
+        self.banner.extend(other.banner);
+        self.names.extend(other.names);
+        self.pot.extend(other.pot);
+        self.copied.extend(other.copied);
+    }
     /// `record` for the block entity at `pos` while it is still in `world`:
     /// its custom name and lock come from there.
     pub(super) fn record_from(
@@ -252,6 +259,20 @@ pub(super) struct Spill {
     /// Runs of `spawns` a player's use popped (a picked berry bush), for the
     /// mods' `native_loot_drops`.
     pub(super) used: Vec<UsedDrops>,
+}
+
+impl Spill {
+    pub(super) fn merge(&mut self, mut other: Self) {
+        let base = self.spawns.len();
+        self.spawns.extend(other.spawns);
+        self.orbs.extend(other.orbs);
+        self.removed.extend(other.removed);
+        for u in &mut other.used {
+            u.start += base;
+            u.end += base;
+        }
+        self.used.extend(other.used);
+    }
 }
 
 /// `spawns[start..end]` came from `table` at the block `pos` in `state`.

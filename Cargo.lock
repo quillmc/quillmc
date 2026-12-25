@@ -3960,10 +3960,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "quill-guest"
+version = "0.1.0"
+dependencies = [
+ "quill-api",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "quill-runtime"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "flate2",
+ "horizon-world",
  "log",
  "mlua",
  "parking_lot",

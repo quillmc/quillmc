@@ -1,24 +1,112 @@
 //! Global queue for virtual packets, client-side entities/blocks, and player control actions.
 
-use quill_api::virtual_world::{VirtualAction, VirtualEntity};
-use std::collections::VecDeque;
+use quill_api::virtual_world::{Capability, VirtualAction, VirtualEntity};
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-static ACTION_QUEUE: OnceLock<Mutex<VecDeque<VirtualAction>>> = OnceLock::new();
+#[derive(Clone, Debug)]
+pub struct QueuedAction {
+    pub plugin: Option<String>,
+    pub action: VirtualAction,
+}
 
-fn queue() -> &'static Mutex<VecDeque<VirtualAction>> {
+static ACTION_QUEUE: OnceLock<Mutex<VecDeque<QueuedAction>>> = OnceLock::new();
+static PLUGIN_CAPABILITIES: OnceLock<Mutex<HashMap<String, Vec<Capability>>>> = OnceLock::new();
+
+thread_local! {
+    static PLUGIN_STACK: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn push_current_plugin(name: &str) {
+    PLUGIN_STACK.with(|stack| stack.borrow_mut().push(name.to_string()));
+}
+
+pub fn pop_current_plugin() {
+    PLUGIN_STACK.with(|stack| {
+        stack.borrow_mut().pop();
+    });
+}
+
+pub fn current_plugin_name() -> Option<String> {
+    PLUGIN_STACK.with(|stack| {
+        stack
+            .borrow()
+            .last()
+            .filter(|name| !name.is_empty())
+            .cloned()
+    })
+}
+
+fn queue() -> &'static Mutex<VecDeque<QueuedAction>> {
     ACTION_QUEUE.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+fn plugin_capabilities() -> &'static Mutex<HashMap<String, Vec<Capability>>> {
+    PLUGIN_CAPABILITIES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn set_plugin_capabilities(plugin: impl Into<String>, capabilities: Vec<Capability>) {
+    if let Ok(mut map) = plugin_capabilities().lock() {
+        map.insert(plugin.into(), capabilities);
+    }
+}
+
+pub fn plugin_allows_capability(plugin: &str, capability: Capability) -> bool {
+    let Ok(map) = plugin_capabilities().lock() else {
+        return false;
+    };
+    match map.get(plugin) {
+        Some(caps) => caps.contains(&capability),
+        None => true,
+    }
+}
+
+fn expand_placeholders(target: Option<u128>, text: &str) -> String {
+    let Some(uuid) = target else {
+        return text.to_string();
+    };
+    let Some(name) = crate::manager::find_player_name_by_uuid(uuid) else {
+        return text.to_string();
+    };
+    let player = quill_api::types::PlayerRef::new(uuid, name);
+    crate::placeholder::set_placeholders(Some(&player), text)
 }
 
 /// Push any virtual action to the queue to be dispatched to clients on next server tick.
 pub fn push_action(action: VirtualAction) {
+    push_queued(QueuedAction {
+        plugin: None,
+        action,
+    });
+}
+
+pub fn push_action_from(plugin: impl Into<String>, action: VirtualAction) {
+    push_queued(QueuedAction {
+        plugin: Some(plugin.into()),
+        action,
+    });
+}
+
+fn push_queued(entry: QueuedAction) {
+    let mut entry = entry;
+    if entry.plugin.is_none() {
+        entry.plugin = current_plugin_name();
+    }
     if let Ok(mut q) = queue().lock() {
-        q.push_back(action);
+        q.push_back(entry);
     }
 }
 
 /// Drain all queued actions for processing by the server engine.
 pub fn drain_actions() -> Vec<VirtualAction> {
+    drain_queued_actions()
+        .into_iter()
+        .map(|entry| entry.action)
+        .collect()
+}
+
+pub fn drain_queued_actions() -> Vec<QueuedAction> {
     if let Ok(mut q) = queue().lock() {
         q.drain(..).collect()
     } else {
@@ -75,6 +163,7 @@ pub fn spawn_text_display(
     text: &str,
     opacity: i8,
     see_through: bool,
+    shadow: bool,
     background: i32,
 ) {
     push_action(VirtualAction::SpawnTextDisplay {
@@ -89,11 +178,11 @@ pub fn spawn_text_display(
         text: text.to_string(),
         opacity,
         see_through,
+        shadow,
         background,
     });
 }
 
-/// Update an existing virtual TextDisplay metadata.
 pub fn update_text_display(
     target: Option<u128>,
     entity_id: i32,
@@ -101,6 +190,7 @@ pub fn update_text_display(
     text: Option<&str>,
     opacity: Option<i8>,
     see_through: Option<bool>,
+    shadow: Option<bool>,
     background: Option<i32>,
 ) {
     push_action(VirtualAction::UpdateTextDisplay {
@@ -110,6 +200,7 @@ pub fn update_text_display(
         text: text.map(|s| s.to_string()),
         opacity,
         see_through,
+        shadow,
         background,
     });
 }
@@ -151,7 +242,7 @@ pub fn teleport_player(player_uuid: u128, x: f64, y: f64, z: f64, yaw: f32, pitc
 pub fn send_action_bar(player_uuid: u128, message: &str) {
     push_action(VirtualAction::SendActionBar {
         player_uuid,
-        message: message.to_string(),
+        message: expand_placeholders(Some(player_uuid), message),
     });
 }
 
@@ -159,8 +250,8 @@ pub fn send_action_bar(player_uuid: u128, message: &str) {
 pub fn send_title(player_uuid: u128, title: &str, subtitle: Option<&str>) {
     push_action(VirtualAction::SendTitle {
         player_uuid,
-        title: title.to_string(),
-        subtitle: subtitle.map(|s| s.to_string()),
+        title: expand_placeholders(Some(player_uuid), title),
+        subtitle: subtitle.map(|s| expand_placeholders(Some(player_uuid), s)),
     });
 }
 
@@ -171,6 +262,15 @@ pub fn set_world_block(x: i32, y: i32, z: i32, block_state_id: u32) {
         y,
         z,
         block_state_id,
+    });
+}
+
+pub fn set_custom_block(x: i32, y: i32, z: i32, name: &str) {
+    push_action(VirtualAction::SetCustomBlock {
+        x,
+        y,
+        z,
+        name: name.to_string(),
     });
 }
 
@@ -213,7 +313,7 @@ pub fn open_inventory(player_uuid: u128, container_id: i32, menu_type: i32, titl
         player_uuid,
         container_id,
         menu_type,
-        title: title.to_string(),
+        title: expand_placeholders(Some(player_uuid), title),
     });
 }
 
@@ -237,6 +337,14 @@ pub fn give_item(player_uuid: u128, item: quill_api::ItemStack) {
     push_action(VirtualAction::GiveItem { player_uuid, item });
 }
 
+pub fn give_item_named(player_uuid: u128, item_name: &str, count: i32) {
+    if let Some(name) = crate::manager::find_player_name_by_uuid(player_uuid) {
+        push_action(VirtualAction::RunConsoleCommand {
+            command: format!("give {name} {item_name} {}", count.max(1)),
+        });
+    }
+}
+
 /// Batch modification of real blocks in the server world (WorldEdit / FAWE / Schematic).
 pub fn set_block_batch(blocks: Vec<(quill_api::BlockPos, u32)>) {
     push_action(VirtualAction::SetBlockBatch { blocks });
@@ -254,7 +362,7 @@ pub fn show_boss_bar(
     push_action(VirtualAction::ShowBossBar {
         player_uuid: target,
         bar_id,
-        title: title.to_string(),
+        title: expand_placeholders(target, title),
         progress,
         color,
         overlay,
@@ -283,7 +391,7 @@ pub fn set_scoreboard_objective(target: Option<u128>, name: &str, title: &str, s
     push_action(VirtualAction::SetScoreboardObjective {
         player_uuid: target,
         name: name.to_string(),
-        title: title.to_string(),
+        title: expand_placeholders(target, title),
         slot,
     });
 }
@@ -293,7 +401,7 @@ pub fn set_scoreboard_score(target: Option<u128>, objective: &str, owner: &str, 
     push_action(VirtualAction::SetScoreboardScore {
         player_uuid: target,
         objective: objective.to_string(),
-        owner: owner.to_string(),
+        owner: expand_placeholders(target, owner),
         score,
     });
 }
@@ -362,8 +470,8 @@ pub fn send_toast(
 ) {
     push_action(VirtualAction::SendToast {
         player_uuid: target,
-        title: title.to_string(),
-        description: description.to_string(),
+        title: expand_placeholders(target, title),
+        description: expand_placeholders(target, description),
         icon_item_id,
         frame,
     });
@@ -373,7 +481,7 @@ pub fn send_toast(
 pub fn send_message(player_uuid: Option<u128>, message: &str) {
     push_action(VirtualAction::SendMessage {
         player_uuid,
-        message: message.to_string(),
+        message: expand_placeholders(player_uuid, message),
     });
 }
 
@@ -513,5 +621,322 @@ pub fn set_villager_gossip(
         player_uuid,
         gossip_type,
         value,
+    });
+}
+
+pub fn spawn_entity(kind: &str, x: f64, y: f64, z: f64) {
+    push_action(VirtualAction::SpawnEntity {
+        kind: kind.to_string(),
+        x,
+        y,
+        z,
+    });
+}
+
+pub fn drop_item(x: f64, y: f64, z: f64, item: quill_api::item::ItemStack) {
+    push_action(VirtualAction::DropItem { x, y, z, item });
+}
+
+pub fn summon_entity(kind: &str, x: f64, y: f64, z: f64, nbt: Option<&str>) {
+    push_action(VirtualAction::SummonEntity {
+        kind: kind.to_string(),
+        x,
+        y,
+        z,
+        nbt: nbt.map(str::to_string),
+    });
+}
+
+pub fn mob_navigate(entity_id: i32, x: f64, y: f64, z: f64, reach: i32, speed: f64) {
+    push_action(VirtualAction::MobNavigate {
+        entity_id,
+        x,
+        y,
+        z,
+        reach,
+        speed,
+    });
+}
+
+pub fn mob_follow(entity_id: i32, target_entity_id: i32, speed: f64) {
+    push_action(VirtualAction::MobFollow {
+        entity_id,
+        target_entity_id,
+        speed,
+    });
+}
+
+pub fn mob_stop(entity_id: i32) {
+    push_action(VirtualAction::MobStop { entity_id });
+}
+
+pub fn mob_look_at(entity_id: i32, x: f64, y: f64, z: f64) {
+    push_action(VirtualAction::MobLookAt {
+        entity_id,
+        x,
+        y,
+        z,
+    });
+}
+
+pub fn mob_attack(entity_id: i32, target_entity_id: i32) {
+    push_action(VirtualAction::MobAttack {
+        entity_id,
+        target_entity_id,
+    });
+}
+
+pub fn set_entity_rotation(entity_id: i32, yaw: f32, pitch: f32) {
+    push_action(VirtualAction::SetEntityRotation {
+        entity_id,
+        yaw,
+        pitch,
+    });
+}
+
+pub fn merge_entity_nbt(entity_id: i32, nbt: &str) {
+    push_action(VirtualAction::MergeEntityNbt {
+        entity_id,
+        nbt: nbt.to_string(),
+    });
+}
+
+pub fn set_player_inventory_slot(
+    player_uuid: u128,
+    slot: i32,
+    item: Option<quill_api::item::ItemStack>,
+) {
+    push_action(VirtualAction::SetPlayerInventorySlot {
+        player_uuid,
+        slot,
+        item,
+    });
+}
+
+pub fn open_input_menu(
+    player_uuid: u128,
+    rows: u8,
+    title: &str,
+    items: Vec<Option<quill_api::item::ItemStack>>,
+    input_start: usize,
+    input_end: usize,
+) {
+    push_action(VirtualAction::OpenInputMenu {
+        player_uuid,
+        rows,
+        title: title.to_string(),
+        items,
+        input_start,
+        input_end,
+    });
+}
+
+pub fn close_menu(player_uuid: u128) {
+    push_action(VirtualAction::CloseMenu { player_uuid });
+}
+
+pub fn remove_entity(entity_id: i32) {
+    push_action(VirtualAction::RemoveEntity { entity_id });
+}
+
+pub fn set_block_entity_nbt(pos: [i32; 3], nbt: &str) {
+    push_action(VirtualAction::SetBlockEntityNbt {
+        pos,
+        nbt: nbt.to_string(),
+    });
+}
+
+pub fn damage_entity(entity_id: i32, amount: f32) {
+    push_action(VirtualAction::DamageEntity { entity_id, amount });
+}
+
+pub fn add_potion_effect(
+    target_player: u128,
+    effect: &str,
+    duration_ticks: i32,
+    amplifier: i32,
+) {
+    push_action(VirtualAction::AddPotionEffect {
+        target_player,
+        effect: effect.to_string(),
+        duration_ticks,
+        amplifier,
+    });
+}
+
+pub fn clear_potion_effects(target_player: u128) {
+    push_action(VirtualAction::ClearPotionEffects { target_player });
+}
+
+pub fn give_experience(target_player: u128, amount: i32) {
+    push_action(VirtualAction::GiveExperience {
+        target_player,
+        amount,
+    });
+}
+
+pub fn set_food_level(target_player: u128, food_level: i32) {
+    push_action(VirtualAction::SetFoodLevel {
+        target_player,
+        food_level,
+    });
+}
+
+pub fn broadcast_message(message: &str) {
+    push_action(VirtualAction::BroadcastMessage {
+        message: message.to_string(),
+    });
+}
+
+pub fn run_console_command(command: &str) {
+    push_action(VirtualAction::RunConsoleCommand {
+        command: command.to_string(),
+    });
+}
+
+pub fn spawn_item_display(
+    target_player: Option<u128>,
+    entity_id: i32,
+    uuid: u128,
+    x: f64,
+    y: f64,
+    z: f64,
+    item: quill_api::item::ItemStack,
+    translation: [f32; 3],
+    scale: [f32; 3],
+    left_rotation: [f32; 4],
+    interpolation_duration: i32,
+) {
+    push_action(VirtualAction::SpawnItemDisplay {
+        target_player,
+        entity_id,
+        uuid,
+        x,
+        y,
+        z,
+        item,
+        translation,
+        scale,
+        left_rotation,
+        interpolation_duration,
+    });
+}
+
+pub fn update_display_transform(
+    target_player: Option<u128>,
+    entity_id: i32,
+    translation: [f32; 3],
+    scale: [f32; 3],
+    left_rotation: [f32; 4],
+    interpolation_duration: i32,
+) {
+    push_action(VirtualAction::UpdateDisplayTransform {
+        target_player,
+        entity_id,
+        translation,
+        scale,
+        left_rotation,
+        interpolation_duration,
+    });
+}
+
+pub fn set_entity_equipment(
+    target_player: Option<u128>,
+    entity_id: i32,
+    slot: u8,
+    item: Option<quill_api::item::ItemStack>,
+) {
+    push_action(VirtualAction::SetEntityEquipment {
+        target_player,
+        entity_id,
+        slot,
+        item,
+    });
+}
+
+pub fn set_entity_invisible(target_player: Option<u128>, entity_id: i32, invisible: bool) {
+    push_action(VirtualAction::SetEntityInvisible {
+        target_player,
+        entity_id,
+        invisible,
+    });
+}
+
+pub fn fill_cuboid(min: [i32; 3], max: [i32; 3], block_state_id: u32) {
+    push_action(VirtualAction::FillCuboid {
+        min,
+        max,
+        block_state_id,
+    });
+}
+
+pub fn set_sign_lines(pos: [i32; 3], lines: [String; 4]) {
+    push_action(VirtualAction::SetSignLines { pos, lines });
+}
+
+pub fn set_block_container_slot(
+    pos: [i32; 3],
+    slot: usize,
+    item: Option<quill_api::item::ItemStack>,
+) {
+    push_action(VirtualAction::SetBlockContainerSlot { pos, slot, item });
+}
+
+pub fn teleport_player_world(
+    player_uuid: u128,
+    world: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+) {
+    push_action(VirtualAction::TeleportPlayerWorld {
+        player_uuid,
+        world: world.to_string(),
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+    });
+}
+
+pub fn spawn_virtual_player(
+    target_player: Option<u128>,
+    entity_id: i32,
+    uuid: u128,
+    name: &str,
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+) {
+    push_action(VirtualAction::SpawnVirtualPlayer {
+        target_player,
+        entity_id,
+        uuid,
+        name: name.to_string(),
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+    });
+}
+
+pub fn save_schematic(name: &str, min: [i32; 3], max: [i32; 3]) {
+    push_action(VirtualAction::SaveSchematic {
+        name: name.to_string(),
+        min,
+        max,
+    });
+}
+
+pub fn load_sponge_schematic(name: &str, path: &str) {
+    push_action(VirtualAction::LoadSpongeSchematic {
+        name: name.to_string(),
+        path: path.to_string(),
     });
 }

@@ -48,7 +48,7 @@ path = ""                    # the game program; empty: the one installed beside
 resources = ""               # the prepared game files; empty: resources/ here, else the usual places
 restart_on_crash = true      # start the game again when it crashes
 low_memory = false           # true: no transparent huge pages, ~60 MB less idle for ~1 % more tick time
-parallel_tick = false        # true: the server tick shares its work among helper threads (docs/hosting.md)
+parallel_tick = "auto"       # "auto", "on" (true), or "off" (false): shares heavy tick phases across helper threads (docs/hosting.md)
 
 [backups]
 every = "6h"                 # automatic backups while the server runs: 30m, 6h, 1d...; "0" turns them off
@@ -294,6 +294,47 @@ pub struct World {
     pub hardcore: bool,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParallelTick {
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Serialize for ParallelTick {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Auto => "auto",
+            Self::On => "on",
+            Self::Off => "off",
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for ParallelTick {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Bool(bool),
+            Str(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Bool(true) => Ok(Self::On),
+            Raw::Bool(false) => Ok(Self::Off),
+            Raw::Str(s) => match s.trim().to_ascii_lowercase().as_str() {
+                "auto" => Ok(Self::Auto),
+                "on" | "true" | "1" => Ok(Self::On),
+                "off" | "false" | "0" => Ok(Self::Off),
+                _ => Err(serde::de::Error::custom(format!(
+                    "expected \"auto\", \"on\", \"off\", true, or false, got {s:?}"
+                ))),
+            },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Engine {
@@ -302,8 +343,8 @@ pub struct Engine {
     pub restart_on_crash: bool,
     /// The game without transparent huge pages (docs/hosting.md): less memory, slightly slower ticks.
     pub low_memory: bool,
-    /// The game's parallel tick phases (`HORIZON_PARALLEL_TICK=1`), for hosts that cannot set the variable.
-    pub parallel_tick: bool,
+    /// The game's parallel tick phases (`HORIZON_PARALLEL_TICK`), for hosts that cannot set the variable.
+    pub parallel_tick: ParallelTick,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -531,7 +572,7 @@ impl Default for Engine {
             resources: String::new(),
             restart_on_crash: true,
             low_memory: false,
-            parallel_tick: false,
+            parallel_tick: ParallelTick::Auto,
         }
     }
 }

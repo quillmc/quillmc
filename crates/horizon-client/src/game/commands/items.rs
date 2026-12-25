@@ -767,7 +767,42 @@ impl Game<'_> {
         let Some(Arg::Item(ItemInput { id, components, .. })) = ctx.get("item").cloned() else {
             return Ok(None);
         };
-        let (damage, extra) = match components
+        let alias = quill_runtime::resolve_custom_item(id.as_str());
+        let base_id = alias
+            .as_ref()
+            .map(|def| def.base_item.clone())
+            .unwrap_or_else(|| id.to_string());
+        let mut alias_parts = Vec::new();
+        if let Some(def) = &alias {
+            if let Some(name) = &def.custom_name {
+                let text = serde_json::json!({ "text": name }).to_string();
+                let escaped = text.replace('\\', "\\\\").replace('\'', "\\'");
+                alias_parts.push(format!("minecraft:custom_name='{escaped}'"));
+            }
+            if let Some(cmd) = def.custom_model_data {
+                alias_parts.push(format!("minecraft:custom_model_data={cmd}"));
+            }
+        }
+        let combined_components: Option<String> = match (components.as_deref(), alias_parts.is_empty()) {
+            (Some(orig), true) => Some(orig.to_string()),
+            (Some(orig), false) => {
+                let inner = orig
+                    .trim()
+                    .strip_prefix('[')
+                    .and_then(|t| t.strip_suffix(']'))
+                    .unwrap_or(orig)
+                    .trim();
+                let alias_text = alias_parts.join(",");
+                Some(if inner.is_empty() {
+                    format!("[{alias_text}]")
+                } else {
+                    format!("[{inner},{alias_text}]")
+                })
+            }
+            (None, false) => Some(format!("[{}]", alias_parts.join(","))),
+            (None, true) => None,
+        };
+        let (damage, extra) = match combined_components
             .as_deref()
             .map(horizon_client::item_data::command_components)
         {
@@ -777,7 +812,7 @@ impl Game<'_> {
         };
         let count = Self::int(ctx, "count").unwrap_or(1).max(1) as u32;
         let stack = ItemStack {
-            item: id.as_str().into(),
+            item: base_id.clone().into(),
             count,
             damage,
             extra,
@@ -791,7 +826,8 @@ impl Game<'_> {
         // ItemInput.createItemStack validates effective components after count.
         // Materialization currently discards removals, so inspect the validated
         // command patch itself without changing the stack or its saved patch.
-        let components = self.item_validation_components(&id, components.as_deref())?;
+        let components =
+            self.item_validation_components(&base_id, combined_components.as_deref())?;
         if components.get(&"minecraft:max_damage".to_owned()).is_some()
             && horizon_world::datafix::dynamic::as_int(
                 components.get(&"minecraft:max_stack_size".to_owned()),

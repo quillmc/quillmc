@@ -2170,9 +2170,21 @@ impl Game<'_> {
                     // still plays a note. The dig is marked begun for tick_mining.
                     let pos = a.pos;
                     if let Some(guest) = host.hub.guest(conn) {
-                        if guest.creative()
-                            && quill_runtime::on_block_break(guest.uuid, &guest.name, pos[0], pos[1], pos[2])
-                        {
+                        let state = self.world.block(pos[0], pos[1], pos[2]).0 as i32;
+                        quill_runtime::set_block_cache(pos[0], pos[1], pos[2], state);
+                        let cancel = if guest.creative() {
+                            quill_runtime::on_block_break(
+                                guest.uuid,
+                                &guest.name,
+                                pos[0],
+                                pos[1],
+                                pos[2],
+                                state,
+                            )
+                        } else {
+                            quill_runtime::on_block_damage(guest.uuid, &guest.name, pos)
+                        };
+                        if cancel {
                             let state = self.world.block(pos[0], pos[1], pos[2]).0 as i32;
                             host.hub.send_to(
                                 conn,
@@ -2251,7 +2263,29 @@ impl Game<'_> {
                 }
                 4 | 5 => {
                     if !spectator {
-                        self.guest_drop_held(host, gi, conn, a.action == 4);
+                        let guest = &host.hub.guests[gi];
+                        let (uuid, name) = (guest.uuid, guest.name.clone());
+                        let held = self
+                            .as_guest(host, conn, |g| {
+                                g.inventory
+                                    .get(g.selected)
+                                    .and_then(|s| s.as_ref())
+                                    .map(|s| {
+                                        (
+                                            g.pack.item_renderer.item_id(&s.item),
+                                            if a.action == 4 { s.count as i32 } else { 1 },
+                                        )
+                                    })
+                            })
+                            .flatten();
+                        let cancel = held.is_some_and(|(id, count)| {
+                            quill_runtime::on_player_drop_item(uuid, &name, id, count)
+                        });
+                        if cancel {
+                            host.hub.send_inventory(gi);
+                        } else {
+                            self.guest_drop_held(host, gi, conn, a.action == 4);
+                        }
                     }
                 }
                 // RELEASE_USE_ITEM: ServerPlayer.releaseUsingItem, with the
@@ -2303,6 +2337,9 @@ impl Game<'_> {
                         .as_guest(host, conn, |g| {
                             let mut cancel = false;
                             g.native_player_swap_hands(uuid, &name, &mut cancel);
+                            if !cancel && quill_runtime::on_player_swap_hand_items(uuid, &name) {
+                                cancel = true;
+                            }
                             cancel
                         })
                         .unwrap_or(false);
@@ -2341,7 +2378,12 @@ impl Game<'_> {
                     (g.uuid, g.name.clone(), g.selected)
                 };
                 if old_slot != p.slot as usize {
-                    let mut cancel = false;
+                    let mut cancel = quill_runtime::on_player_item_held(
+                        uuid,
+                        &name,
+                        old_slot as i32,
+                        i32::from(p.slot),
+                    );
                     self.native_player_item_held(
                         uuid,
                         &name,
@@ -2357,6 +2399,19 @@ impl Game<'_> {
                             }),
                         );
                         return;
+                    }
+                    if let Some((item_id, count)) = self
+                        .as_guest(host, conn, |g| {
+                            g.inventory
+                                .get(p.slot as usize)
+                                .and_then(|s| s.as_ref())
+                                .map(|s| (g.pack.item_renderer.item_id(&s.item), s.count as i32))
+                        })
+                        .flatten()
+                    {
+                        quill_runtime::set_player_held_item(uuid, item_id, count, 0);
+                    } else {
+                        quill_runtime::set_player_held_item(uuid, 0, 0, 0);
                     }
                 }
                 let g = &mut host.hub.guests[gi];
@@ -2380,6 +2435,9 @@ impl Game<'_> {
                     let g = &host.hub.guests[gi];
                     (g.uuid, g.name.clone())
                 };
+                if quill_runtime::on_player_animation(player, &name, false) {
+                    return;
+                }
                 self.as_guest(host, conn, |g| {
                     g.swing_hand(Hand::Main, SwingAnimation::DEFAULT);
                     g.reset_attack_strength();
@@ -2441,6 +2499,21 @@ impl Game<'_> {
                     return;
                 }
                 if let Some(guest) = host.hub.guest(conn) {
+                    let state = self.world.block(p.pos[0], p.pos[1], p.pos[2]).0 as i32;
+                    quill_runtime::set_block_cache(p.pos[0], p.pos[1], p.pos[2], state);
+                    if let Some(horizon_client::containers::BlockEntity::Chest(items)) =
+                        self.world.block_entities.get(&(p.pos[0], p.pos[1], p.pos[2]))
+                    {
+                        let slots = items
+                            .iter()
+                            .map(|s| {
+                                s.as_ref()
+                                    .map(|st| (self.pack.item_renderer.item_id(&st.item), st.count as i32))
+                                    .unwrap_or((0, 0))
+                            })
+                            .collect();
+                        quill_runtime::set_block_container_cache(p.pos[0], p.pos[1], p.pos[2], slots);
+                    }
                     if quill_runtime::on_block_place(guest.uuid, &guest.name, p.pos[0], p.pos[1], p.pos[2]) {
                         let state = self.world.block(p.pos[0], p.pos[1], p.pos[2]).0 as i32;
                         host.hub.send_to(
@@ -4108,6 +4181,11 @@ impl Game<'_> {
             let mut cancel = false;
             if from != SPECTATOR {
                 self.native_player_game_mode_changed(uuid, &name, from, SPECTATOR, &mut cancel);
+                if !cancel
+                    && quill_runtime::on_player_game_mode_change(uuid, &name, SPECTATOR as u8)
+                {
+                    cancel = true;
+                }
             }
             if !cancel {
                 host.hub
@@ -4150,6 +4228,7 @@ impl Game<'_> {
         // helpers reach them (as for native_perform_command).
         let (respawned, name) = (host.hub.guests[i].uuid, host.hub.guests[i].name.clone());
         self.as_guest(host, conn, |g| g.native_player_respawned(respawned, &name));
+        quill_runtime::on_player_respawn(respawned, &name);
         // The player left another level for the respawn point's: placed for
         // good they tell the mods now, else the trip that is still carrying
         // them (a bed or anchor in another level, the world spawn's free
@@ -4493,6 +4572,8 @@ impl Game<'_> {
             };
             // The rendered message, whether or not death messages are shown.
             self.native_player_died_v2(uuid, &name, &text);
+            let (quill_keep_inventory, quill_keep_level) =
+                quill_runtime::on_player_death(uuid, &name);
             let message = if self.ui.rules.bool("show_death_messages") {
                 let message = horizon_client::lan::data::component_nbt(&text.component());
                 let board = &self.score.board;
@@ -4549,8 +4630,10 @@ impl Game<'_> {
             // killer's awardKillScore, then the `deaths` statistic and the two
             // timers it resets.
             self.as_guest(host, conn, |game| {
-                if let Some(eyes) = drops {
-                    game.drop_inventory(eyes, (uuid, id));
+                if !quill_keep_inventory {
+                    if let Some(eyes) = drops {
+                        game.drop_inventory(eyes, (uuid, id));
+                    }
                 }
                 game.score_player_died();
                 if let Some(kind) = &killer {
@@ -4564,7 +4647,7 @@ impl Game<'_> {
             });
             // The experience the catalyst took does not drop (`Player.
             // skipDropExperience`).
-            if !consumed {
+            if !consumed && !quill_keep_level {
                 self.spawn_orbs(at, reward);
             }
         }
@@ -5582,8 +5665,33 @@ impl Game<'_> {
     /// (`destroyBlockProgress(id, pos, -1)`).
     fn guest_destroy(&mut self, host: &mut LanHost, conn: u32, pos: [i32; 3]) {
         if let Some(guest) = host.hub.guest(conn) {
-            if quill_runtime::on_block_break(guest.uuid, &guest.name, pos[0], pos[1], pos[2]) {
-                let state = self.world.block(pos[0], pos[1], pos[2]).0 as i32;
+            let state = self.world.block(pos[0], pos[1], pos[2]).0 as i32;
+            let held = guest
+                .inventory
+                .get(guest.selected)
+                .cloned()
+                .flatten()
+                .map(|stack| {
+                    quill_api::ItemStack::new(
+                        self.pack.item_renderer.item_id(&stack.item),
+                        stack.count as i32,
+                    )
+                });
+            let cancelled = quill_runtime::on_block_break(
+                guest.uuid,
+                &guest.name,
+                pos[0],
+                pos[1],
+                pos[2],
+                state,
+            ) || quill_runtime::on_player_harvest_block(
+                guest.uuid,
+                &guest.name,
+                pos,
+                state,
+                held,
+            );
+            if cancelled {
                 host.hub.send_to(
                     conn,
                     &C::BlockUpdate(play::BlockUpdate { pos, state }),
@@ -5737,7 +5845,18 @@ impl Game<'_> {
             let (stack, thrower, at) = (item.stack.clone(), item.thrower, item.position);
             let refused = self
                 .as_guest(host, conn, |g| g.native_pickup_refused(&stack, thrower, at))
-                == Some(true);
+                == Some(true)
+                || {
+                    let guest = &host.hub.guests[gi];
+                    let item_num_id = self.pack.item_renderer.item_id(&stack.item);
+                    quill_runtime::on_player_pickup_item(
+                        guest.uuid,
+                        &guest.name,
+                        item_num_id,
+                        stack.count as i32,
+                        0,
+                    )
+                };
             // The hook can remove or change any item entity.
             let Some(i) = self.dropped.iter().position(|d| d.id == item_id) else {
                 continue;

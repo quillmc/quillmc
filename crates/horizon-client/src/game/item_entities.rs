@@ -264,7 +264,14 @@ impl Game<'_> {
                 && b.max_position().z > min[2];
             // ItemEntity.playerTouch: no pickup delay, and the target (if any) is this player.
             if touching && item.pickup_delay == 0 && item.target.is_none_or(|t| t == own) {
-                if self.native_pickup_refused(&item.stack, item.thrower, item.position) {
+                let quill_refused = quill_runtime::on_player_pickup_item(
+                    horizon_client::lan::playerdata::ints_uuid(own),
+                    self.acting_player_name(),
+                    self.pack.item_renderer.item_id(&item.stack.item),
+                    item.stack.count as i32,
+                    0,
+                );
+                if quill_refused || self.native_pickup_refused(&item.stack, item.thrower, item.position) {
                     item.pickup_delay = 10;
                     kept.push(item);
                     continue;
@@ -805,6 +812,22 @@ impl Game<'_> {
             return;
         }
         let spectator = self.spectator();
+        let drop_info = (!spectator)
+            .then(|| self.inventory.get(self.selected).and_then(|s| s.as_ref()))
+            .flatten()
+            .map(|stack| {
+                (
+                    self.pack.item_renderer.item_id(&stack.item),
+                    if all { stack.count as i32 } else { 1 },
+                )
+            });
+        if let Some((item_id, count)) = drop_info {
+            let uuid = horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid());
+            let name = self.acting_player_name();
+            if quill_runtime::on_player_drop_item(uuid, name, item_id, count) {
+                return;
+            }
+        }
         let Some(thrown) = horizon_client::items::take_held_drop(
             &mut self.inventory[self.selected],
             all,

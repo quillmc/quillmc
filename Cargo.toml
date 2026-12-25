@@ -55,6 +55,7 @@ members = [
     "crates/horizon-mod-deps",
     "crates/quill-api",
     "crates/quill-runtime",
+    "crates/quill-guest",
     "xtask",
 ]
 resolver = "2"

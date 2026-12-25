@@ -1437,6 +1437,7 @@ impl Game<'_> {
         // The dedicated server's open is complete before its first tick.
         self.native_lifecycle_world_ready();
         quill_runtime::on_server_init();
+        quill_runtime::on_world_load(&level_name);
         let mut state = ServerState {
             lists,
             console,
@@ -1555,6 +1556,7 @@ impl Game<'_> {
             let slow_ms = state.perf.slow_threshold_ms();
             let capturing = state.perf.capturing();
             let mut tick_detail = None;
+            let tick_cpu = (!paused).then(horizon_client::spans::thread_cpu).flatten();
             let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 let mut detail = |timing: super::levels::TickTiming| {
                     if capturing || timing.wall_ms > slow_ms {
@@ -1605,10 +1607,22 @@ impl Game<'_> {
                 self.kick_idle(idle_timeout);
             }
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
-            self.clock.record(tick_start.elapsed());
+            let tick_elapsed = tick_start.elapsed();
+            self.clock.record(tick_elapsed);
+            if !paused {
+                let cpu_ms = tick_detail.as_ref().and_then(|d| d.cpu_ms).or_else(|| {
+                    horizon_client::spans::thread_cpu()
+                        .zip(tick_cpu)
+                        .map(|(end, start)| (end - start).as_secs_f32() * 1000.0)
+                });
+                horizon_client::parallel::after_tick(
+                    tick_elapsed.as_secs_f32() * 1000.0,
+                    cpu_ms,
+                );
+            }
             state.perf.tick(
                 state.perf_epoch.elapsed().as_secs_f64(),
-                tick_start.elapsed().as_secs_f32() * 1000.0,
+                tick_elapsed.as_secs_f32() * 1000.0,
                 tick_detail.take(),
                 || self.perf_world_counts(),
                 || self.wire_bytes(),
@@ -2661,6 +2675,8 @@ impl Game<'_> {
         self.native_lifecycle.begin_close();
         // MinecraftServer.stopServer's start: everyone is still here.
         self.native_server_stopping(true);
+        quill_runtime::on_server_shutdown();
+        let _ = quill_runtime::on_world_unload(self.dim.id());
         self.native_configs_server_stop();
         log("INFO", "Stopping server");
         self.native_players_leaving();

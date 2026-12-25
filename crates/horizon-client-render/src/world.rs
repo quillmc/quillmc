@@ -263,6 +263,52 @@ impl World {
             pois: Default::default(),
         }
     }
+    pub fn take_region_slice(&mut self, ticking: &[(i32, i32)], seed: i64) -> Self {
+        let mut region = Self::new(self.air, seed);
+        region.shape = self.shape;
+        region.fast_lava = self.fast_lava;
+        region.revision = self.revision;
+        region.health_rules = self.health_rules;
+        region.game_time = self.game_time;
+        region.day_time = self.day_time;
+        region.end_clock = self.end_clock;
+        region.weather = self.weather.clone();
+        if self.block_log.is_some() {
+            region.block_log = Some(Vec::new());
+        }
+        for &(x, z) in ticking {
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let key = (x + dx, z + dz);
+                    if !region.chunks.contains_key(&key)
+                        && let Some(chunk) = self.chunks.take_column(&key)
+                    {
+                        region.chunks.insert(key, chunk);
+                    }
+                }
+            }
+        }
+        region
+    }
+    pub fn merge_region_slice(&mut self, region: Self) {
+        self.revision = self.revision.max(region.revision);
+        for (key, chunk) in region.chunks.into_columns() {
+            self.chunks.restore_column(key, chunk);
+        }
+        for (col, mask) in region.dirty_sections.columns() {
+            self.dirty_sections.insert_column_mask(col, mask);
+        }
+        self.dirty_light.extend(region.dirty_light);
+        self.light_edits.extend(region.light_edits);
+        self.modified.extend(region.modified);
+        self.moving_piston_fallback
+            .extend(region.moving_piston_fallback);
+        self.moving_pistons.extend(region.moving_pistons);
+        self.watched_writes.extend(region.watched_writes);
+        if let (Some(dst), Some(src)) = (&mut self.block_log, region.block_log) {
+            dst.extend(src);
+        }
+    }
     /// A controlled blockstate scene for the native scene probes: material
     /// layers, a stepped pyramid and the model gallery. Not generated terrain.
     pub fn test_scene(
@@ -693,5 +739,30 @@ mod tests {
         // Past the top, and the palette of air below it.
         assert!(!world.may_hold([0, 400, 0], [0, 401, 0], nine));
         assert!(world.may_hold([0, 400, 0], [0, 401, 0], |s| s.0 == 0));
+    }
+
+    #[test]
+    fn region_slice_roundtrip_preserves_chunks_and_membership_revision() {
+        let mut world = World::new(BlockStateId(0), 0);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
+            }
+        }
+        world.chunks.insert((10, 10), Arc::new(Chunk::empty(10, 10)));
+        world.block_log = Some(Vec::new());
+        let rev_before = world.chunks.membership_revision();
+
+        let mut region = world.take_region_slice(&[(0, 0)], 0);
+        assert_eq!(region.chunks.len(), 9);
+        assert_eq!(world.chunks.len(), 1);
+        region.set(3, 64, 3, BlockStateId(7)).unwrap();
+
+        world.merge_region_slice(region);
+        assert_eq!(world.chunks.len(), 10);
+        assert_eq!(world.chunks.membership_revision(), rev_before);
+        assert_eq!(world.block(3, 64, 3), BlockStateId(7));
+        assert!(!world.dirty_sections.is_empty());
+        assert!(!world.block_log.as_ref().unwrap().is_empty());
     }
 }

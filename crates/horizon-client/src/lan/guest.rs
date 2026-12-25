@@ -655,7 +655,8 @@ impl Guest {
         })
     }
     pub fn send(&self, packet: &play::Clientbound) {
-        if quill_runtime::filter_outbound_packet(self.uuid, packet.id() as i32) {
+        let mut body = packet.encode();
+        if quill_runtime::filter_outbound_packet(self.uuid, packet.id() as i32, &mut body) {
             return;
         }
         if self.fake && !super::conn::fake_wants_id(packet.id()) {
@@ -664,7 +665,7 @@ impl Guest {
         if self.record.is_some() {
             self.note_change(packet);
         }
-        self.sender.send(packet.encode());
+        self.sender.send(body);
     }
     /// Whether the guest is placed and on a Horizon client (the only one that
     /// reads synced attachments).

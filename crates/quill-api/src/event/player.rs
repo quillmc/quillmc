@@ -34,6 +34,7 @@ impl InteractAction {
 #[derive(Debug, Clone)]
 pub struct PlayerLoginEvent {
     pub player: PlayerRef,
+    pub address: String,
     pub cancelled: bool,
     pub kick_message: Option<String>,
 }
@@ -42,6 +43,7 @@ impl PlayerLoginEvent {
     pub fn new(player: PlayerRef) -> Self {
         Self {
             player,
+            address: String::new(),
             cancelled: false,
             kick_message: None,
         }
@@ -601,6 +603,99 @@ impl Event for PlayerAnimationEvent {
 }
 
 impl Cancellable for PlayerAnimationEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerPortalEvent {
+    pub player: PlayerRef,
+    pub from_dimension: String,
+    pub to_dimension: String,
+    pub cause: String,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerPortalEvent {
+    fn name(&self) -> &'static str {
+        "PlayerPortalEvent"
+    }
+}
+
+impl Cancellable for PlayerPortalEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerBucketEmptyEvent {
+    pub player: PlayerRef,
+    pub pos: BlockPos,
+    pub fluid: String,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerBucketEmptyEvent {
+    fn name(&self) -> &'static str {
+        "PlayerBucketEmptyEvent"
+    }
+}
+
+impl Cancellable for PlayerBucketEmptyEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerBucketFillEvent {
+    pub player: PlayerRef,
+    pub pos: BlockPos,
+    pub item: String,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerBucketFillEvent {
+    fn name(&self) -> &'static str {
+        "PlayerBucketFillEvent"
+    }
+}
+
+impl Cancellable for PlayerBucketFillEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct PlayerShearEntityEvent {
+    pub player: PlayerRef,
+    pub entity_id: i32,
+    pub off_hand: bool,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerShearEntityEvent {
+    fn name(&self) -> &'static str {
+        "PlayerShearEntityEvent"
+    }
+}
+
+impl Cancellable for PlayerShearEntityEvent {
     fn is_cancelled(&self) -> bool {
         self.cancelled
     }

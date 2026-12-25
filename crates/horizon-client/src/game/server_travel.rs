@@ -1065,6 +1065,9 @@ impl Game<'_> {
                     &mut relative,
                     &mut cancel,
                 );
+                if !cancel && quill_runtime::on_player_teleport(g.uuid, &g.name, from, &mut to) {
+                    cancel = true;
+                }
                 if cancel {
                     continue;
                 }

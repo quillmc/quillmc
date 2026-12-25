@@ -1111,6 +1111,11 @@ impl LevelAccess for GameLevel<'_> {
     ) -> bool {
         let mut canceled = false;
         if self.native_authoritative {
+            if matches!(kind, horizon_world::level::Spread::Fluid)
+                && quill_runtime::on_block_from_to([from.x, from.y, from.z], [to.x, to.y, to.z])
+            {
+                return false;
+            }
             let kind = match kind {
                 horizon_world::level::Spread::Fluid => "fluid",
                 horizon_world::level::Spread::Fire => "fire",
@@ -3976,6 +3981,351 @@ impl Game<'_> {
         }
         result
     }
+    fn run_chunk_regions_parallel<W: Send>(
+        &mut self,
+        chunks: &[(i32, i32)],
+        min_chunks: usize,
+        handling_tick: bool,
+        mut prepare_lane: impl FnMut(usize, &[(i32, i32)], &mut Ticks) -> W,
+        run_lane: impl Fn(&Behaviours, &mut GameLevel<'_>, &mut Ticks, &mut W) + Sync,
+    ) -> bool {
+        let lanes = horizon_client::parallel::lanes();
+        if lanes <= 1 || chunks.len() < min_chunks {
+            return false;
+        }
+        let regions = horizon_client::chunk_islands::plan_regions(chunks, 2);
+        if regions.len() < 2 {
+            return false;
+        }
+        let max_region = regions.iter().map(|r| r.chunks.len()).max().unwrap_or(0);
+        if chunks.len().saturating_sub(max_region) < 16 {
+            return false;
+        }
+        let groups =
+            horizon_client::chunk_islands::balance_groups(regions, lanes.min(chunks.len()));
+        if groups.len() < 2 {
+            return false;
+        }
+
+        self.ensure_stateful_entity_table();
+        let darken = self.sky_darken();
+        let (rain, thunder) = self.weather_levels(1.0);
+        let dimension = match self.dim {
+            Dim::Overworld => LevelDimension::Overworld,
+            Dim::Nether => LevelDimension::Nether,
+            Dim::End => LevelDimension::End,
+        };
+        let rules = self.level_rules();
+        let environment_type = self.dimension_type();
+        let environment = self.res.environment_of(&environment_type.id);
+        let loot = if self.remote.is_some() {
+            None
+        } else {
+            horizon_client::structure_blocks::loot_data(
+                &self.options.resources,
+                &pack_files(&self.world_tables),
+            )
+        };
+        let fire_players: Vec<[f64; 3]> = self
+            .player
+            .iter()
+            .filter(|_| !self.spectator())
+            .map(|p| [p.position.x, p.position.y, p.position.z])
+            .chain(self.lan.iter().flat_map(|h| {
+                h.hub
+                    .guests
+                    .iter()
+                    .filter(|g| h.hub.here(g) && !g.spectator())
+                    .map(|g| g.position)
+            }))
+            .collect();
+        let redstone_experiments = self
+            .level
+            .enabled_features
+            .iter()
+            .any(|feature| feature == "minecraft:redstone_experiments");
+        let tickets = self.tickets.levels();
+        let game_time = self.world.game_time;
+        let ordered = (horizon_client::parallel::parallel_tick() == 2)
+            .then(|| horizon_core::random::OrderedDraws::new(&self.world.random, groups.len()));
+
+        struct LaneWork<W> {
+            payload: W,
+            world: World,
+            ticks: Ticks,
+            events: Vec<LevelEvent>,
+            pending: spill::Pending,
+            spill: spill::Spill,
+            sounds: Vec<creatures::NativeSound>,
+            particles: Vec<lan_particles::QueuedParticle>,
+        }
+
+        let mut work: Vec<LaneWork<W>> = Vec::with_capacity(groups.len());
+        for (lane_idx, group) in groups.into_iter().enumerate() {
+            let mut raw_coords = Vec::with_capacity(group.total_chunks);
+            for region in group.regions {
+                raw_coords.extend(region.chunks);
+            }
+            let mut world = self.world.take_region_slice(&raw_coords, self.level.seed);
+            *world.random = match &ordered {
+                Some(ordered) => ordered.lane(lane_idx),
+                None => horizon_client::parallel::mob_turn_random(lane_idx as u32, game_time),
+            };
+            let seed = self
+                .block_ticks
+                .random_tick_value
+                .wrapping_add(lane_idx as i32);
+            let mut ticks = Ticks::new_capturing(seed);
+            ticks.set_handling_tick(handling_tick);
+            if handling_tick {
+                let in_region: horizon_client::fast_hash::FxHashSet<(i32, i32)> =
+                    raw_coords.iter().copied().collect();
+                let keys: Vec<_> = self
+                    .block_ticks
+                    .comparator_outputs
+                    .keys()
+                    .copied()
+                    .filter(|p| {
+                        let cx = p.x >> 4;
+                        let cz = p.z >> 4;
+                        (-1..=1).any(|dx| {
+                            (-1..=1).any(|dz| in_region.contains(&(cx + dx, cz + dz)))
+                        })
+                    })
+                    .collect();
+                for key in keys {
+                    if let Some(val) = self.block_ticks.comparator_outputs.remove(&key) {
+                        ticks.comparator_outputs.insert(key, val);
+                    }
+                }
+                ticks.torch_toggles = self.block_ticks.torch_toggles.clone();
+            }
+            let payload = prepare_lane(lane_idx, &raw_coords, &mut ticks);
+            work.push(LaneWork {
+                payload,
+                world,
+                ticks,
+                events: Vec::new(),
+                pending: spill::Pending::default(),
+                spill: spill::Spill::default(),
+                sounds: Vec::new(),
+                particles: Vec::new(),
+            });
+        }
+
+        let border = self.border.geometry();
+        let facts = self.res.facts();
+        let collision = self.collision;
+        let item_frames = &self.item_frames;
+        let carts = &self.carts;
+        let entities = entity::entity_lists_of!(self);
+        let crystals = &self.crystals;
+        let biomes = world_biomes!(self);
+        let behaviours = self.res.behaviours();
+        let items = world_items!(self);
+        let recipes = world_recipes!(self);
+        let registry = self.pack.assets.registry;
+        let difficulty = i32::from(self.ui.difficulty);
+        let client_side = self.remote.is_some();
+        let native_authoritative = self.native_authoritative();
+        let native_player = self.lan_acting_uuid;
+        let debug = self.world_debug;
+        let seed = self.level.seed;
+
+        horizon_client::parallel::par_chunks_mut(&mut work, 1, |slice| {
+            let lane = &mut slice[0];
+            let mut gateway_servers = horizon_client::fast_hash::FxHashMap::default();
+            let mut rand_sequences = horizon_client::random_sequences::RandomSequences::default();
+            let mut sections = horizon_client::random_tick_sections::RandomTickSections::default();
+            let mut lid_openers = std::collections::HashMap::new();
+            let mut level = GameLevel {
+                gateway_servers: &mut gateway_servers,
+                border,
+                redstone_experiments,
+                cart_boxes: Vec::new(),
+                item_frames,
+                carts,
+                arrow_boxes: Vec::new(),
+                entities,
+                crystals,
+                trigger_hooks: Vec::new(),
+                trigger_extras: Vec::new(),
+                world: &mut lane.world,
+                facts,
+                collision,
+                events: &mut lane.events,
+                dimension,
+                darken,
+                environment,
+                raining: rain > 0.2,
+                thundering: thunder > 0.9,
+                player_box: None,
+                guest_boxes: Vec::new(),
+                guest_box_uuids: Vec::new(),
+                player_box_uuid: 0,
+                building_player_boxes: None,
+                player_collision: None,
+                biomes,
+                seed,
+                behaviours,
+                items,
+                recipes,
+                loot: loot.clone(),
+                registry,
+                rules,
+                difficulty,
+                fire_players: fire_players.clone(),
+                rand_sequences: &mut rand_sequences,
+                pending: &mut lane.pending,
+                spill: &mut lane.spill,
+                tickets: tickets.clone(),
+                random_tick_sections: &mut sections,
+                lid_openers: &mut lid_openers,
+                open_containers: &[],
+                golem_chests: &[],
+                client_side,
+                native_authoritative,
+                native_player,
+                debug,
+                native_sounds: &mut lane.sounds,
+                native_particles: &mut lane.particles,
+                drop_tool: None,
+                drop_breaker_at: None,
+                drop_into: None,
+            };
+            run_lane(behaviours, &mut level, &mut lane.ticks, &mut lane.payload);
+            horizon_threads::work::clear_work();
+        });
+
+        if let Some(ordered) = ordered {
+            *self.world.random = ordered.finish();
+        } else {
+            let _ = self.world.random.next_long();
+        }
+        for lane in work {
+            self.world.merge_region_slice(lane.world);
+            self.block_ticks.merge_captured(game_time, lane.ticks);
+            self.level_events.extend(lane.events);
+            self.pending.merge(lane.pending);
+            self.spill.merge(lane.spill);
+            self.creatures.lan_sounds.extend(lane.sounds);
+            self.creatures.lan_particles.extend(lane.particles);
+        }
+        self.flush_spill();
+        if self.lan.is_some() {
+            self.flush_lan_particles();
+            self.flush_native_sounds();
+        }
+        true
+    }
+    pub(super) fn random_ticks_parallel(&mut self, ticking: &[(i32, i32)]) -> bool {
+        let index_of: horizon_client::fast_hash::FxHashMap<(i32, i32), usize> = ticking
+            .iter()
+            .enumerate()
+            .map(|(i, &pos)| (pos, i))
+            .collect();
+        self.run_chunk_regions_parallel(
+            ticking,
+            32,
+            false,
+            |_lane_idx, raw_coords, _ticks| {
+                let mut chunks: Vec<(usize, (i32, i32))> =
+                    raw_coords.iter().map(|&pos| (index_of[&pos], pos)).collect();
+                chunks.sort_unstable_by_key(|&(idx, _)| idx);
+                chunks
+            },
+            |behaviours, level, ticks, chunks| {
+                for &(chunk_idx, (x, z)) in chunks.iter() {
+                    level.world.random.begin_item(chunk_idx);
+                    let mut last: Option<(u64, i32, Option<i32>)> = None;
+                    let pos = horizon_core::position::ChunkPos::new(x, z);
+                    behaviours.tick_chunk_random_masked(level, ticks, pos, |level, from| {
+                        let revision = level.world.revision;
+                        let stands = last.as_ref().is_some_and(|(r, f, next_y)| {
+                            *r == revision && *f <= from && next_y.is_none_or(|y| from <= y)
+                        });
+                        if stands {
+                            return last.as_ref().and_then(|(_, _, next_y)| {
+                                next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
+                            });
+                        }
+                        let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
+                            level.random_tick_sections.next_masked(
+                                (x, z),
+                                chunk,
+                                level.facts,
+                                |id| behaviours.random_tick_candidate(BlockStateId(id)),
+                                from,
+                            )
+                        });
+                        let next_y = next.as_ref().map(|(y, _)| *y);
+                        last = Some((revision, from, next_y));
+                        next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
+                    });
+                    level.world.random.end_item();
+                }
+            },
+        )
+    }
+    pub(super) fn scheduled_ticks_parallel(&mut self, fluids: bool) -> bool {
+        let queue = if fluids {
+            &self.block_ticks.fluids
+        } else {
+            &self.block_ticks.blocks
+        };
+        if horizon_client::parallel::lanes() <= 1 || queue.to_run_len() < 16 {
+            return false;
+        }
+        let chunks = queue.to_run_chunks();
+        if chunks.len() < 2 {
+            return false;
+        }
+        let regions = horizon_client::chunk_islands::plan_regions(&chunks, 2);
+        if regions.len() < 2 {
+            return false;
+        }
+        let max_region = regions.iter().map(|r| r.chunks.len()).max().unwrap_or(0);
+        if chunks.len().saturating_sub(max_region) < 16 {
+            return false;
+        }
+        let due = if fluids {
+            self.block_ticks.fluids.take_to_run()
+        } else {
+            self.block_ticks.blocks.take_to_run()
+        };
+        let mut by_chunk: horizon_client::fast_hash::FxHashMap<
+            (i32, i32),
+            Vec<(usize, horizon_core::ticks::ScheduledTick)>,
+        > = horizon_client::fast_hash::FxHashMap::default();
+        for (idx, tick) in due.into_iter().enumerate() {
+            by_chunk
+                .entry((tick.pos.x >> 4, tick.pos.z >> 4))
+                .or_default()
+                .push((idx, tick));
+        }
+        self.run_chunk_regions_parallel(
+            &chunks,
+            2,
+            true,
+            |_lane_idx, raw_coords, _ticks| {
+                let mut lane_ticks = Vec::new();
+                for &pos in raw_coords {
+                    if let Some(items) = by_chunk.remove(&pos) {
+                        lane_ticks.extend(items);
+                    }
+                }
+                lane_ticks.sort_unstable_by_key(|&(idx, _)| idx);
+                lane_ticks
+            },
+            |behaviours, level, ticks, lane_ticks| {
+                for &(tick_idx, tick) in lane_ticks.iter() {
+                    level.world.random.begin_item(tick_idx);
+                    behaviours.scheduled_run_tick(level, ticks, fluids, tick);
+                    level.world.random.end_item();
+                }
+            },
+        )
+    }
     pub(super) fn native_block_ignite_allowed(
         &mut self,
         pos: BlockPos,
@@ -5104,7 +5454,11 @@ impl Game<'_> {
                 if let Some(p) = self.player.as_mut() {
                     p.cause_food_exhaustion(0.005);
                 }
-                let drops = self.block_loot_at(pos, state, held.as_ref(), loot_entity);
+                let drops = if let Some((item, count)) = quill_runtime::custom_block_drops_at(pos) {
+                    vec![ItemStack::new(&item, count)]
+                } else {
+                    self.block_loot_at(pos, state, held.as_ref(), loot_entity)
+                };
                 let silk = held
                     .as_ref()
                     .is_some_and(|h| h.enchantment_level("minecraft:silk_touch") > 0);
@@ -5146,6 +5500,7 @@ impl Game<'_> {
                         xp,
                     );
                 }
+                quill_runtime::clear_custom_block_pos(pos);
                 // TurtleEggBlock.playerDestroy: after the drops, one egg of a
                 // mined stack is taken and the rest stay.
                 self.with_level(|b, level, ticks| {
@@ -5284,7 +5639,9 @@ impl Game<'_> {
             });
         }
         let state = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
-        if self.res.facts().get(state).hardness < 0.0 {
+        if quill_runtime::custom_block_hardness_at(hit.pos, self.res.facts().get(state).hardness)
+            < 0.0
+        {
             // The server still counts its destroy ticks on an unbreakable block.
             let m = self.mining.as_mut().ok_or("mining")?;
             m.per_tick = 0.0;

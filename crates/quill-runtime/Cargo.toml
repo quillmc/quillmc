@@ -8,6 +8,7 @@ description = "Quill plugin runtime and manager"
 
 [dependencies]
 quill-api = { path = "../quill-api" }
+horizon-world = { path = "../horizon-world" }
 log = "0.4"
 wasmi = "2.0.0"
 serde = { version = "1", features = ["derive"] }
@@ -17,6 +18,7 @@ ureq = "2.12"
 mlua = { version = "0.10", features = ["lua54", "vendored", "send"] }
 chrono = { version = "0.4.42", default-features = false, features = ["clock", "std"] }
 parking_lot = "0.12"
+flate2 = { version = "1.1.10", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 
 [dev-dependencies]
 wat = "1.263"

@@ -129,6 +129,14 @@ impl Game<'_> {
     /// drunk, a spyglass lowered, anything else given back) with its use
     /// cooldown, then `LivingEntityUseItemEvent.Finish`.
     pub(super) fn complete_using_item(&mut self, slot: usize, stack: &ItemStack, info: &ItemInfo) {
+        let uuid = horizon_client::lan::playerdata::ints_uuid(self.acting_player_uuid());
+        let name = self.acting_player_name().to_owned();
+        let item_id = self.pack.item_renderer.item_id(&stack.item);
+        if quill_runtime::on_player_item_consume(uuid, &name, item_id, stack.count as i32) {
+            self.using = None;
+            self.send_use_item_complete();
+            return;
+        }
         // a potion is drunk (no last tick of its own: a mod's tick ran it out).
         if self.finish_drinking(slot, stack) {
             self.use_item_finished(stack);

@@ -20,6 +20,15 @@ fn forced() -> Option<u8> {
         Ok("0" | "off" | "false") => Some(0),
         Ok("1" | "on" | "true") => Some(1),
         Ok("verify") => Some(2),
+        Ok("auto") => {
+            let _ = SETTING.compare_exchange(
+                0,
+                ParallelTickMode::Auto as u8,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+            None
+        }
         _ => None,
     })
 }
@@ -198,7 +207,12 @@ impl Auto {
                     self.state = State::Kept;
                     self.streak = 0;
                 } else {
-                    self.retry_at = self.ticks + RETRY_AFTER[self.rejected.min(1)];
+                    let wait = if median >= 50.0 && self.rejected == 0 {
+                        30 * 20
+                    } else {
+                        RETRY_AFTER[self.rejected.min(1)]
+                    };
+                    self.retry_at = self.ticks + wait;
                     self.rejected += 1;
                     self.switch(State::Watching, false);
                 }

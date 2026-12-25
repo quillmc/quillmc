@@ -23,6 +23,18 @@
     }
   },
   "users": {
+    "9999": {
+      "uuid": 9999,
+      "username": "Player_9999",
+      "primary_group": "default",
+      "groups": [
+        "default"
+      ],
+      "permissions": [],
+      "prefix": "[Admin] ",
+      "suffix": null,
+      "is_op": false
+    },
     "12345": {
       "uuid": 12345,
       "username": "Player_12345",
@@ -38,18 +50,6 @@
         }
       ],
       "prefix": null,
-      "suffix": null,
-      "is_op": false
-    },
-    "9999": {
-      "uuid": 9999,
-      "username": "Player_9999",
-      "primary_group": "default",
-      "groups": [
-        "default"
-      ],
-      "permissions": [],
-      "prefix": "[Admin] ",
       "suffix": null,
       "is_op": false
     }

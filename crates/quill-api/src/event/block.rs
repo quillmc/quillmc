@@ -8,6 +8,7 @@ use crate::types::{BlockPos, IgniteCause, PlayerRef};
 pub struct BlockBreakEvent {
     pub player: PlayerRef,
     pub pos: BlockPos,
+    pub block_state_id: i32,
     pub cancelled: bool,
 }
 
@@ -64,6 +65,55 @@ impl Event for BlockDamageEvent {
 }
 
 impl Cancellable for BlockDamageEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// A block spreads (a fluid flows or fire spreads) from `from` into `to`.
+#[derive(Debug, Clone)]
+pub struct BlockSpreadEvent {
+    pub from: BlockPos,
+    pub to: BlockPos,
+    pub kind: String,
+    pub cancelled: bool,
+}
+
+impl Event for BlockSpreadEvent {
+    fn name(&self) -> &'static str {
+        "BlockSpreadEvent"
+    }
+}
+
+impl Cancellable for BlockSpreadEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
+/// A player harvests a block (its break roll), with the block state and held item.
+#[derive(Debug, Clone)]
+pub struct PlayerHarvestBlockEvent {
+    pub player: PlayerRef,
+    pub pos: BlockPos,
+    pub block_state_id: i32,
+    pub item: Option<ItemStack>,
+    pub cancelled: bool,
+}
+
+impl Event for PlayerHarvestBlockEvent {
+    fn name(&self) -> &'static str {
+        "PlayerHarvestBlockEvent"
+    }
+}
+
+impl Cancellable for PlayerHarvestBlockEvent {
     fn is_cancelled(&self) -> bool {
         self.cancelled
     }

@@ -125,8 +125,9 @@ pub(super) fn parse_state(
     } else {
         format!("minecraft:{name}")
     };
-    let default = registry
-        .default_state(&name)
+    let default = quill_runtime::resolve_custom_block(&name)
+        .map(BlockStateId)
+        .or_else(|| registry.default_state(&name))
         .ok_or_else(|| format!("unknown block {name}"))?;
     let mut state = registry
         .state(default)

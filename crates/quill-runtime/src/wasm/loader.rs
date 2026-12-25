@@ -31,7 +31,16 @@ pub fn scan_plugins_dir(dir: &Path) -> Vec<DiscoveredPlugin> {
             let manifest = if toml_path.exists() {
                 fs::read_to_string(&toml_path)
                     .ok()
-                    .and_then(|c| PluginManifest::from_toml(&c).ok())
+                    .and_then(|c| {
+                        let m = PluginManifest::from_toml(&c).ok()?;
+                        for (ev, prio) in crate::wasm::manifest::parse_event_priorities(&c) {
+                            crate::manager::set_plugin_event_priority(&m.name, &ev, prio);
+                        }
+                        if let Some(caps) = crate::wasm::manifest::parse_capabilities(&c) {
+                            crate::virtual_queue::set_plugin_capabilities(&m.name, caps);
+                        }
+                        Some(m)
+                    })
                     .unwrap_or_else(|| default_manifest(stem))
             } else {
                 default_manifest(stem)
@@ -56,6 +65,7 @@ fn default_manifest(name: &str) -> PluginManifest {
         depends: Vec::new(),
         soft_depends: Vec::new(),
         commands: Vec::new(),
+        command_args: Default::default(),
     }
 }
 
@@ -119,7 +129,13 @@ where
         let manifest = if toml_path.exists() {
             fs::read_to_string(&toml_path)
                 .ok()
-                .and_then(|c| PluginManifest::from_toml(&c).ok())
+                .and_then(|c| {
+                    let m = PluginManifest::from_toml(&c).ok()?;
+                    if let Some(caps) = crate::wasm::manifest::parse_capabilities(&c) {
+                        crate::virtual_queue::set_plugin_capabilities(&m.name, caps);
+                    }
+                    Some(m)
+                })
                 .unwrap_or_else(|| default_manifest(stem))
         } else {
             default_manifest(stem)

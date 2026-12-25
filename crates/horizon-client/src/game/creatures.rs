@@ -746,7 +746,7 @@ impl Game<'_> {
     /// body — 49 to 52 are the four armour slots, which only a player's own
     /// pieces reach). A fire hit leaves a fire-resistant piece alone
     /// (`ItemStack.canBeHurtBy`).
-    fn hurt_mob_armor(&mut self, id: u32, damage: f32, kind: horizon_client::mobs::DamageKind) {
+    pub(super) fn hurt_mob_armor(&mut self, id: u32, damage: f32, kind: horizon_client::mobs::DamageKind) {
         use horizon_world::player_inventory::EquipmentSlot;
         if damage <= 0.0 {
             return;
@@ -1162,6 +1162,18 @@ impl Game<'_> {
             }
         }
         self.init_sulfur_attribute_maps();
+        for m in &mut self.mobs {
+            if m.alive()
+                && !m.removed
+                && let Some([tx, ty, tz]) = quill_runtime::on_mob_ai_tick(
+                    m.id as i32,
+                    &m.kind.id,
+                    [m.position.x, m.position.y, m.position.z],
+                )
+            {
+                m.ai.mov.set_wanted(tx, ty, tz, 1.0);
+            }
+        }
         let uuid = self.level.player_uuid;
         let level_id = self.dim.id();
         // Each mob's climbing, refreshed, and its snapshot entry (creatures/prep.rs).

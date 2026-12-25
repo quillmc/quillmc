@@ -201,6 +201,19 @@ impl ChunkMap {
     pub fn values_mut(&mut self) -> ValuesMut<'_, Key, Arc<Chunk>> {
         self.columns.values_mut()
     }
+    pub fn take_column(&mut self, key: &Key) -> Option<Arc<Chunk>> {
+        self.fresh.remove(key);
+        self.columns.remove(key)
+    }
+    pub fn restore_column(&mut self, key: Key, chunk: Arc<Chunk>) {
+        if chunk.fresh {
+            self.fresh.insert(key);
+        }
+        self.columns.insert(key, chunk);
+    }
+    pub fn into_columns(self) -> Columns {
+        self.columns
+    }
 }
 impl Deref for ChunkMap {
     type Target = Columns;

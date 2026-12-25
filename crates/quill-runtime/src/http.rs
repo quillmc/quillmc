@@ -6,6 +6,39 @@ use std::time::Duration;
 
 const HTTP_TIMEOUT: Duration = Duration::from_secs(10);
 
+pub fn http_request_async<F>(
+    method: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    timeout: Duration,
+    on_complete: F,
+) where
+    F: FnOnce(Result<(u16, String), String>) + Send + 'static,
+{
+    std::thread::spawn(move || {
+        let agent = ureq::AgentBuilder::new().timeout(timeout).build();
+        let mut request = agent
+            .request(&method, &url)
+            .set("User-Agent", "Quill-Server/1.0");
+        for (key, value) in &headers {
+            request = request.set(key, value);
+        }
+        let response = match body {
+            Some(body) => request.send_string(&body),
+            None => request.call(),
+        };
+        match response {
+            Ok(response) => {
+                let status = response.status();
+                let text = response.into_string().unwrap_or_default();
+                on_complete(Ok((status, text)));
+            }
+            Err(e) => on_complete(Err(format!("HTTP {method} error: {e}"))),
+        }
+    });
+}
+
 /// Send an asynchronous HTTP POST request in a background thread.
 pub fn http_post_async<F>(url: String, body: String, on_complete: F)
 where

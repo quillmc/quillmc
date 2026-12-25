@@ -603,13 +603,15 @@ impl Shared {
     /// [`Self::status_json`] stating `protocol`: an older client's own, when it may join.
     pub fn status_json_for(&self, protocol: i32) -> String {
         use crate::server::json::Json;
-        let motd = self.motd.lock().unwrap().clone();
+        let mut motd = self.motd.lock().unwrap().clone();
         let online: Vec<(u128, String)> = self.online.lock().unwrap().clone();
         let count = self.online();
+        let mut max_players = self.max_players();
+        quill_runtime::on_server_list_ping(&mut motd, &mut max_players, count);
         let mut players = vec![
             (
                 "max".to_owned(),
-                Json::Number(self.max_players().to_string()),
+                Json::Number(max_players.to_string()),
             ),
             ("online".to_owned(), Json::Number(count.to_string())),
         ];

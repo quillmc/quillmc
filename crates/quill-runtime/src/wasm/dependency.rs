@@ -21,29 +21,37 @@ pub fn resolve_plugin_order(
     plugins: Vec<DiscoveredPlugin>,
 ) -> (Vec<DiscoveredPlugin>, Vec<ResolutionError>) {
     let mut available_names: HashSet<String> = plugins.iter().map(|p| p.manifest.name.clone()).collect();
-    let mut valid_plugins: Vec<DiscoveredPlugin> = Vec::new();
     let mut errors: Vec<ResolutionError> = Vec::new();
 
-    // 1. Verify required dependencies
-    for plugin in plugins {
-        let mut missing_dep = None;
-        for dep in &plugin.manifest.depends {
-            if !available_names.contains(dep) {
-                missing_dep = Some(dep.clone());
-                break;
+    // 1. Verify required dependencies, repeating so a plugin whose dependency
+    // was dropped for a missing dependency is dropped too.
+    let mut candidates = plugins;
+    let valid_plugins = loop {
+        let mut removed = false;
+        let mut remaining = Vec::with_capacity(candidates.len());
+        for plugin in candidates {
+            let missing = plugin
+                .manifest
+                .depends
+                .iter()
+                .find(|dep| !available_names.contains(*dep))
+                .cloned();
+            if let Some(missing) = missing {
+                errors.push(ResolutionError {
+                    plugin_name: plugin.manifest.name.clone(),
+                    reason: format!("Missing required dependency: '{missing}'"),
+                });
+                available_names.remove(&plugin.manifest.name);
+                removed = true;
+            } else {
+                remaining.push(plugin);
             }
         }
-
-        if let Some(missing) = missing_dep {
-            errors.push(ResolutionError {
-                plugin_name: plugin.manifest.name.clone(),
-                reason: format!("Missing required dependency: '{missing}'"),
-            });
-            available_names.remove(&plugin.manifest.name);
-        } else {
-            valid_plugins.push(plugin);
+        if !removed {
+            break remaining;
         }
-    }
+        candidates = remaining;
+    };
 
     if valid_plugins.is_empty() {
         return (Vec::new(), errors);
@@ -136,6 +144,7 @@ mod tests {
                 depends: vec![],
                 soft_depends: vec![],
                 commands: vec![],
+                command_args: Default::default(),
                 author: None,
                 description: None,
             },
@@ -148,6 +157,7 @@ mod tests {
                 depends: vec!["WorldEdit".into()],
                 soft_depends: vec!["LuckPerms".into()],
                 commands: vec![],
+                command_args: Default::default(),
                 author: None,
                 description: None,
             },
@@ -160,6 +170,7 @@ mod tests {
                 depends: vec![],
                 soft_depends: vec![],
                 commands: vec![],
+                command_args: Default::default(),
                 author: None,
                 description: None,
             },
@@ -178,5 +189,29 @@ mod tests {
         // WorldEdit and LuckPerms must load before WorldGuard!
         assert!(we_pos < wg_pos);
         assert!(lp_pos < wg_pos);
+    }
+
+    #[test]
+    fn missing_dependency_drops_dependents() {
+        let manifest = |name: &str, depends: Vec<&str>| PluginManifest {
+            name: name.into(),
+            version: "1.0".into(),
+            depends: depends.into_iter().map(str::to_string).collect(),
+            soft_depends: vec![],
+            commands: vec![],
+            command_args: Default::default(),
+            author: None,
+            description: None,
+        };
+        let plugin = |m: PluginManifest| DiscoveredPlugin {
+            manifest: m,
+            wasm_path: PathBuf::new(),
+        };
+        let (ordered, errors) = resolve_plugin_order(vec![
+            plugin(manifest("base", vec!["missing"])),
+            plugin(manifest("top", vec!["base"])),
+        ]);
+        assert!(ordered.is_empty());
+        assert_eq!(errors.len(), 2);
     }
 }

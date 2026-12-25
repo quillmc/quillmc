@@ -3,7 +3,8 @@
 use serde::{Deserialize, Serialize};
 
 /// Represents an item stack with modern 1.20.5+ / 26.3 Data Components.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ItemStack {
     /// Item numerical or registry ID (e.g. 1 for stone, or diamond sword ID).
     pub item_id: i32,
@@ -19,6 +20,12 @@ pub struct ItemStack {
     pub item_model: Option<String>,
     /// Whether the item is unbreakable.
     pub unbreakable: bool,
+    #[serde(default)]
+    pub enchantments: Vec<(String, i32)>,
+    #[serde(default)]
+    pub custom_data: Option<serde_json::Value>,
+    #[serde(default)]
+    pub component_blob: Option<Vec<u8>>,
 }
 
 impl ItemStack {
@@ -31,6 +38,9 @@ impl ItemStack {
             custom_model_data: None,
             item_model: None,
             unbreakable: false,
+            enchantments: Vec::new(),
+            custom_data: None,
+            component_blob: None,
         }
     }
 

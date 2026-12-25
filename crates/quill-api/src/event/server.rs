@@ -13,6 +13,15 @@ impl Event for ServerInitEvent {
 }
 
 #[derive(Debug, Clone)]
+pub struct ServerShutdownEvent;
+
+impl Event for ServerShutdownEvent {
+    fn name(&self) -> &'static str {
+        "ServerShutdownEvent"
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct ServerTickEvent {
     pub tick: u64,
 }
@@ -139,6 +148,7 @@ impl Event for PluginDisableEvent {
 pub struct PacketSendEvent {
     pub player_uuid: u128,
     pub packet_id: i32,
+    pub data: Vec<u8>,
     pub cancelled: bool,
 }
 
@@ -161,6 +171,7 @@ impl Cancellable for PacketSendEvent {
 pub struct PacketReceiveEvent {
     pub player_uuid: u128,
     pub packet_id: i32,
+    pub data: Vec<u8>,
     pub cancelled: bool,
 }
 

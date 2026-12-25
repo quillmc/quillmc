@@ -983,6 +983,8 @@ impl Game<'_> {
         self.native_lifecycle.begin_close();
         // MinecraftServer.stopServer's start: everyone is still here.
         self.native_server_stopping(false);
+        quill_runtime::on_server_shutdown();
+        let _ = quill_runtime::on_world_unload(self.dim.id());
         self.native_configs_server_stop();
         self.native_players_leaving();
         // IntegratedServer.stopServer: teardownPublishedState.

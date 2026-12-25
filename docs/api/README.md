@@ -8,6 +8,7 @@ section has one page per surface, plus the rules every surface follows:
 | Surface | For | API today | Stability | Reference |
 | --- | --- | --- | --- | --- |
 | [Mods](../mods.md) | mod authors | content mods: manifest `api` 0.2; native mods: a horizon-mixins bundle ([native-mods.md](../native-mods.md)) | preview (content), experimental (native) | [mods.md](../mods.md) |
+| [Quill](../quill/README.md) | plugin authors (Lua and Rust WASM) | `VirtualAction` actions, `quill_call` ops, `quill_on_*` events, `quill-guest` | preview | [quill/README.md](../quill/README.md) |
 | [Shaders](shaders.md) | shader authors | API 0.1 (sky, vertex, material, weather and post stages, coloured block light, options, hot reload) | experimental | [shaders-reference.md](shaders-reference.md) |
 | [Agent control](agent-control.md) | agents, scripts, tests | `horizon-ctl`, its MCP server, the game's control socket | preview | [horizon-ctl-commands.md](../horizon-ctl-commands.md) (generated) |
 | [Servers](server.md) | hosts, panels, bots | `horizon-server` commands, `server.toml`, control API `/api/v1` | stable | [server-reference.md](server-reference.md) (generated) |

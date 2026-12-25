@@ -818,6 +818,43 @@ impl Hub {
         self.item_ids.insert(item.clone(), id);
         id
     }
+
+    fn quill_item(&mut self, stack: Option<&ItemStack>) -> Option<quill_api::ItemStack> {
+        let stack = stack?;
+        let id = self.item_id(&stack.item);
+        Some(quill_api::ItemStack::new(id, stack.count as i32))
+    }
+
+    fn quill_to_horizon(&self, item: Option<&quill_api::ItemStack>) -> Option<ItemStack> {
+        let item = item?;
+        let name = self.item_name(item.item_id)?;
+        Some(ItemStack {
+            item: name,
+            count: item.count.max(0) as u32,
+            damage: 0,
+            extra: None,
+        })
+    }
+
+    fn current_menu_item(&self, index: usize, container: i32, slot: i16) -> Option<ItemStack> {
+        if slot < 0 {
+            return None;
+        }
+        let guest = &self.guests[index];
+        if container == 0 {
+            return guest.menu_slot(slot as usize);
+        }
+        let menu = guest.menu.as_ref().filter(|menu| menu.window == container)?;
+        menu.sent.get(slot as usize).cloned().flatten()
+    }
+
+    fn set_quill_cursor(&mut self, index: usize, item: Option<&quill_api::ItemStack>) {
+        let stack = self.quill_to_horizon(item);
+        let net = self.stack(&stack);
+        let guest = &mut self.guests[index];
+        guest.carried = stack;
+        guest.send(&C::SetCursorItem(play::SetCursorItem { item: net }));
+    }
     pub fn stack(&mut self, s: &Option<ItemStack>) -> Option<horizon_protocol::item::Stack> {
         let item = s.as_ref()?.item.clone();
         let id = self.item_id(&item);
@@ -1357,7 +1394,7 @@ impl Hub {
         }
     }
 
-    fn player_info(&self, uuid: u128, name: &str, mode: i32, latency: i32) -> play::PlayerInfo {
+    pub fn player_info(&self, uuid: u128, name: &str, mode: i32, latency: i32) -> play::PlayerInfo {
         let guest = self.guests.iter().find(|g| g.uuid == uuid);
         // A mod's name tag is the profile name clients put over the head.
         let name = self.name_tags.get(&uuid).map_or(name, String::as_str);
@@ -3895,14 +3932,24 @@ impl Hub {
             if held && !matches!(self.guests[i].inbox.front(), Some((S::Punch(_), _))) {
                 break;
             }
-            let Some((packet, bytes)) = self.guests[i].inbox.pop_front() else {
+            let Some((mut packet, bytes)) = self.guests[i].inbox.pop_front() else {
                 break;
             };
             self.guests[i].inbox_bytes -= bytes;
             budget -= 1;
             let conn = self.guests[i].conn;
-            if quill_runtime::filter_inbound_packet(self.guests[i].uuid, packet.id()) {
-                continue;
+            if quill_runtime::cached_plugin_count() > 0 {
+                let id = packet.id();
+                let original = packet.encode();
+                let mut body = original.clone();
+                if quill_runtime::filter_inbound_packet(self.guests[i].uuid, id, &mut body) {
+                    continue;
+                }
+                if body != original
+                    && let Ok(decoded) = S::decode(id, &body)
+                {
+                    packet = decoded;
+                }
             }
             // ServerPlayer.resetLastActionTime: every handler of a player's
             // own action resets it, movement only when it moved
@@ -4160,9 +4207,13 @@ impl Hub {
                         }
                         let sneaking = p.flags & 32 != 0;
                         if g.sneaking != sneaking {
-                            g.sneaking = sneaking;
-                            if listening {
-                                events.push(HostEvent::Sneak { conn, sneaking });
+                            let (uuid, name) = (g.uuid, g.name.clone());
+                            if !quill_runtime::on_player_toggle_sneak(uuid, &name, sneaking) {
+                                self.guests[i].sneaking = sneaking;
+                                quill_runtime::set_player_sneaking(uuid, sneaking);
+                                if listening {
+                                    events.push(HostEvent::Sneak { conn, sneaking });
+                                }
                             }
                         }
                     }
@@ -4185,6 +4236,15 @@ impl Hub {
                     1 | 2 => {
                         let sprinting = p.action == 1;
                         let changed = self.guests[i].sprinting != sprinting;
+                        if changed
+                            && quill_runtime::on_player_toggle_sprint(
+                                self.guests[i].uuid,
+                                &self.guests[i].name,
+                                sprinting,
+                            )
+                        {
+                            continue;
+                        }
                         self.set_sprinting(i, sprinting);
                         // The game tells the mods of a change.
                         if changed {
@@ -4294,7 +4354,64 @@ impl Hub {
                     if !(0..=6).contains(&p.input) {
                         p.input = 0;
                     }
-                    if quill_runtime::on_inventory_click(self.guests[i].uuid, &self.guests[i].name, p.container, p.slot, p.button, p.input) {
+                    let carried = self.guests[i].carried.clone();
+                    let cursor = self.quill_item(carried.as_ref());
+                    let raw_current_item = self.current_menu_item(i, p.container, p.slot);
+                    let current_item = self.quill_item(raw_current_item.as_ref());
+                    let mut mutated = false;
+                    if p.input == 5 {
+                        let slots: Vec<i16> = p.changed.iter().map(|(slot, _)| *slot).collect();
+                        let new_items: Vec<quill_api::ItemStack> = p
+                            .changed
+                            .iter()
+                            .filter_map(|(_, hashed)| {
+                                hashed
+                                    .as_ref()
+                                    .map(|h| quill_api::ItemStack::new(h.item, h.count))
+                            })
+                            .collect();
+                        let result = quill_runtime::on_inventory_drag(
+                            self.guests[i].uuid,
+                            &self.guests[i].name,
+                            p.container,
+                            slots,
+                            new_items,
+                            cursor.clone(),
+                        );
+                        if result.cancelled {
+                            continue;
+                        }
+                        if let Some(new_cursor) = result.cursor {
+                            self.set_quill_cursor(i, new_cursor.as_ref());
+                            mutated = true;
+                        }
+                    }
+                    let result = quill_runtime::on_inventory_click(
+                        self.guests[i].uuid,
+                        &self.guests[i].name,
+                        p.container,
+                        p.slot,
+                        p.button,
+                        p.input,
+                        cursor,
+                        current_item,
+                    );
+                    if result.cancelled {
+                        continue;
+                    }
+                    if let Some(new_cursor) = result.cursor {
+                        self.set_quill_cursor(i, new_cursor.as_ref());
+                        mutated = true;
+                    }
+                    if let Some(new_item) = result.current_item
+                        && p.container == 0
+                        && (0..=45).contains(&p.slot)
+                    {
+                        let stack = self.quill_to_horizon(new_item.as_ref());
+                        self.guests[i].set_menu_slot(p.slot as usize, stack);
+                        mutated = true;
+                    }
+                    if mutated {
                         continue;
                     }
                     events.push(HostEvent::Packet(conn, Box::new(S::ContainerClick(p))));

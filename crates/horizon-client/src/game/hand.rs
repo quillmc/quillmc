@@ -432,7 +432,7 @@ impl Game<'_> {
         }
         let held = self.held();
         let tool_speed = self.items().mining_speed(held, &facts.name);
-        let hardness = facts.hardness;
+        let hardness = quill_runtime::custom_block_hardness_at(pos, facts.hardness);
         let harvest =
             self.items()
                 .has_correct_tool_for_drops(held, facts.requires_tool, &facts.name);

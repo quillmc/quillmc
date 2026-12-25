@@ -1293,10 +1293,12 @@ impl Entities {
                 &self.is_moved,
                 &self.moved,
             );
-            crate::parallel::par_chunks_mut(&mut players, 16, |players| {
+            let per_lane = (players.len() / crate::parallel::lanes().max(1)).clamp(1, 8);
+            crate::parallel::par_chunks_mut(&mut players, per_lane, |players| {
+                let mut held = vec![0; chunks.len()];
                 for (v, flags, starts) in players {
                     flags.clear();
-                    let mut held = vec![0; chunks.len()];
+                    held.fill(0);
                     let (chunks, held) = (&**chunks, &mut held);
                     let mut kept = 0;
                     // A client that moved (ChunkMap.move), or whose own entity

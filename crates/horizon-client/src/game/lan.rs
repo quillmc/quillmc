@@ -2109,10 +2109,10 @@ impl Game<'_> {
                 }
                 HostEvent::Joined(conn) => {
                     // The mods may refuse the login before the player is placed.
-                    if let Some((uuid, name, permission)) = host
+                    if let Some((uuid, name, permission, address)) = host
                         .hub
                         .guest(conn)
-                        .map(|g| (g.uuid, g.name.clone(), g.permission))
+                        .map(|g| (g.uuid, g.name.clone(), g.permission, g.address.ip().to_string()))
                     {
                         let mut cancel = false;
                         let mut reason = None;
@@ -2122,7 +2122,13 @@ impl Game<'_> {
                         if !cancel {
                             let mut quill_cancel = false;
                             let mut quill_kick_msg = String::new();
-                            quill_runtime::on_player_login(uuid, &name, &mut quill_cancel, &mut quill_kick_msg);
+                            quill_runtime::on_player_login(
+                                uuid,
+                                &name,
+                                &address,
+                                &mut quill_cancel,
+                                &mut quill_kick_msg,
+                            );
                             if quill_cancel {
                                 let comp = quill_api::Component::smart_parse(&quill_kick_msg);
                                 let nbt = horizon_client::lan::data::component_nbt(&comp.to_json_value());
@@ -2329,9 +2335,6 @@ impl Game<'_> {
                     self.lan_flight_toggled(&mut host, conn, flying);
                 }
                 HostEvent::Sneak { conn, sneaking } => {
-                    if let Some(g) = host.hub.guest(conn) {
-                        quill_runtime::set_player_sneaking(g.uuid, sneaking);
-                    }
                     if horizon_client::mod_api::mods().is_empty() {
                         continue;
                     }

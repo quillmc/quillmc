@@ -1005,7 +1005,20 @@ impl ItemRenderer {
     }
     /// `Item.getId` (0 when the registry report is missing).
     pub fn item_id(&self, item: &str) -> i32 {
-        self.item_ids.get(item).copied().unwrap_or(0)
+        self.item_ids
+            .get(item)
+            .copied()
+            .or_else(|| {
+                quill_runtime::resolve_custom_item(item)
+                    .and_then(|def| self.item_ids.get(&def.base_item).copied())
+            })
+            .unwrap_or(0)
+    }
+    pub fn item_name(&self, id: i32) -> Option<&str> {
+        self.item_ids
+            .iter()
+            .find(|(_, v)| **v == id)
+            .map(|(k, _)| k.as_str())
     }
     pub(crate) fn part(&self, key: &str) -> Option<&ModelPart> {
         self.parts.get(key)

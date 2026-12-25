@@ -225,54 +225,56 @@ impl Game<'_> {
             self.tick_scheduled()?;
         }
         horizon_threads::work::clear_work();
-        self.with_level(|b, level, ticks| {
-            // The masks the random ticks will read, built on helper threads first while the
-            // parallel tick is on (`HORIZON_PARALLEL_TICK`): the draws and ticks don't depend on them.
-            if !debug && horizon_client::parallel::lanes() > 1 {
-                horizon_client::spans::time("random_tick_masks", || {
-                    let chunks = &level.world.chunks;
-                    level.random_tick_sections.prepare_masks(
-                        &scratch.ticking,
-                        |key| chunks.get(&key).cloned(),
-                        level.facts,
-                        &|id| b.random_tick_candidate(BlockStateId(id)),
-                    );
-                });
-            }
-            horizon_client::spans::time("random_ticks", || {
-                for (x, z) in scratch.ticking.drain(..).filter(|_| !debug) {
-                    // The last answer, asked from Y `from` at a world revision:
-                    // the next ticking section. It stands for a later Y up to
-                    // that section's until a block changes; the mask itself is
-                    // retained by tick_chunk_random_masked between callback asks.
-                    let mut last: Option<(u64, i32, Option<i32>)> = None;
-                    let pos = horizon_core::position::ChunkPos::new(x, z);
-                    b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
-                        let revision = level.world.revision;
-                        let stands = last.as_ref().is_some_and(|(r, f, next_y)| {
-                            *r == revision && *f <= from && next_y.is_none_or(|y| from <= y)
-                        });
-                        if stands {
-                            return last.as_ref().and_then(|(_, _, next_y)| {
-                                next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
-                            });
-                        }
-                        let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
-                            level.random_tick_sections.next_masked(
-                                (x, z),
-                                chunk,
-                                level.facts,
-                                |id| b.random_tick_candidate(BlockStateId(id)),
-                                from,
-                            )
-                        });
-                        let next_y = next.as_ref().map(|(y, _)| *y);
-                        last = Some((revision, from, next_y));
-                        next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
+        let ran_parallel = !debug
+            && horizon_client::spans::time("random_ticks", || {
+                self.random_ticks_parallel(&scratch.ticking)
+            });
+        if ran_parallel {
+            scratch.ticking.clear();
+        } else {
+            self.with_level(|b, level, ticks| {
+                if !debug && horizon_client::parallel::lanes() > 1 {
+                    horizon_client::spans::time("random_tick_masks", || {
+                        let chunks = &level.world.chunks;
+                        level.random_tick_sections.prepare_masks(
+                            &scratch.ticking,
+                            |key| chunks.get(&key).cloned(),
+                            level.facts,
+                            &|id| b.random_tick_candidate(BlockStateId(id)),
+                        );
                     });
                 }
+                horizon_client::spans::time("random_ticks", || {
+                    for (x, z) in scratch.ticking.drain(..).filter(|_| !debug) {
+                        let mut last: Option<(u64, i32, Option<i32>)> = None;
+                        let pos = horizon_core::position::ChunkPos::new(x, z);
+                        b.tick_chunk_random_masked(level, ticks, pos, |level, from| {
+                            let revision = level.world.revision;
+                            let stands = last.as_ref().is_some_and(|(r, f, next_y)| {
+                                *r == revision && *f <= from && next_y.is_none_or(|y| from <= y)
+                            });
+                            if stands {
+                                return last.as_ref().and_then(|(_, _, next_y)| {
+                                    next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
+                                });
+                            }
+                            let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
+                                level.random_tick_sections.next_masked(
+                                    (x, z),
+                                    chunk,
+                                    level.facts,
+                                    |id| b.random_tick_candidate(BlockStateId(id)),
+                                    from,
+                                )
+                            });
+                            let next_y = next.as_ref().map(|(y, _)| *y);
+                            last = Some((revision, from, next_y));
+                            next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
+                        });
+                    }
+                });
             });
-        });
+        }
         horizon_threads::work::clear_work();
         laps = horizon_client::spans::laps();
         let sent = self.lan_broadcast_changes();
@@ -361,23 +363,26 @@ impl Game<'_> {
                 laps.lap(name);
                 continue;
             }
-            loop {
-                // Due ticks run against one level while each leaves nothing for
-                // the game to apply (level events, spilled items or orbs): the
-                // next one would see the same level built again.
-                let more = self.with_level(|b, level, ticks| {
-                    loop {
-                        let more = b.scheduled_step(level, ticks, fluids);
-                        if !more || !level.events.is_empty() || !level.spill.is_empty() {
-                            break more;
-                        }
-                    }
-                });
+            if self.scheduled_ticks_parallel(fluids) {
                 if !self.level_events.is_empty() {
                     self.process_level_events()?;
                 }
-                if !more {
-                    break;
+            } else {
+                loop {
+                    let more = self.with_level(|b, level, ticks| {
+                        loop {
+                            let more = b.scheduled_step(level, ticks, fluids);
+                            if !more || !level.events.is_empty() || !level.spill.is_empty() {
+                                break more;
+                            }
+                        }
+                    });
+                    if !self.level_events.is_empty() {
+                        self.process_level_events()?;
+                    }
+                    if !more {
+                        break;
+                    }
                 }
             }
             self.with_level(|b, _, ticks| b.scheduled_finish(ticks, fluids));

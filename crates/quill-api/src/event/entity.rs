@@ -4,6 +4,32 @@ use crate::event::{Cancellable, Event};
 use crate::item::ItemStack;
 use crate::types::{BlockPos, DamageCause, Location, PlayerRef, RegainReason, SpawnReason};
 
+/// A mob or player is about to change the block at `pos` from `from_block` to `to_block`.
+#[derive(Debug, Clone)]
+pub struct EntityChangeBlockEvent {
+    pub entity_id: i32,
+    pub player: Option<PlayerRef>,
+    pub pos: BlockPos,
+    pub from_block: String,
+    pub to_block: String,
+    pub cancelled: bool,
+}
+
+impl Event for EntityChangeBlockEvent {
+    fn name(&self) -> &'static str {
+        "EntityChangeBlockEvent"
+    }
+}
+
+impl Cancellable for EntityChangeBlockEvent {
+    fn is_cancelled(&self) -> bool {
+        self.cancelled
+    }
+    fn set_cancelled(&mut self, cancelled: bool) {
+        self.cancelled = cancelled;
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct EntityDamageEvent {
     pub target_entity_id: i32,

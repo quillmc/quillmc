@@ -11,6 +11,8 @@ pub struct InventoryClickEvent {
     pub slot: i16,
     pub button: i8,
     pub click_type: i32,
+    pub cursor: Option<ItemStack>,
+    pub current_item: Option<ItemStack>,
     pub cancelled: bool,
 }
 
@@ -71,6 +73,7 @@ pub struct InventoryDragEvent {
     pub container_id: i32,
     pub slots: Vec<i16>,
     pub new_items: Vec<ItemStack>,
+    pub cursor: Option<ItemStack>,
     pub cancelled: bool,
 }
 

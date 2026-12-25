@@ -1,21 +1,23 @@
 //! WASM plugin instance execution using the wasmi runtime.
 
 use crate::wasm::manifest::PluginManifest;
-use quill_api::command::{Command, CommandSender};
-use quill_api::event::{
-    BlockBreakEvent, BlockPlaceEvent, EntityDamageEvent, InventoryClickEvent,
-    PacketReceiveEvent, PacketSendEvent, PlayerChatEvent, PlayerCommandPreprocessEvent,
-    PlayerInteractEvent, PlayerJoinEvent, PlayerLoginEvent, PlayerMoveEvent, PlayerQuitEvent,
-    PluginMessageEvent, ServerTickEvent,
-};
+use quill_api::command::{Command, CommandArg, CommandArgValue, CommandSender};
+use quill_api::event::*;
 use quill_api::plugin::{Plugin, PluginMetadata};
 use std::sync::{Arc, Mutex};
 use wasmi::{Engine, Instance, Linker, Module, Store};
+
+pub struct WasmStoreData {
+    limits: wasmi::StoreLimits,
+}
+
+const WASM_CALL_FUEL: u64 = 20_000_000;
 
 #[derive(Default)]
 pub struct WasmSharedData {
     pub active_cmd: String,
     pub active_args: Vec<String>,
+    pub active_typed_args: Vec<String>,
     pub active_replies: Vec<String>,
     pub active_suggestions: Vec<String>,
     pub active_sender_name: String,
@@ -24,11 +26,15 @@ pub struct WasmSharedData {
     pub active_placeholder_param: String,
     pub active_placeholder_result: Option<String>,
     pub active_chat_result: Option<String>,
+    pub active_packet_data: Vec<u8>,
+    pub active_address: String,
+    pub active_event_name: String,
+    pub active_event_payload: String,
 }
 
 pub struct WasmPlaceholderExpansion {
     pub identifier: String,
-    pub store_cell: Arc<Mutex<Option<Arc<Mutex<Store<()>>>>>>,
+    pub store_cell: Arc<Mutex<Option<Arc<Mutex<Store<WasmStoreData>>>>>>,
     pub instance_cell: Arc<Mutex<Option<Instance>>>,
     pub data: Arc<Mutex<WasmSharedData>>,
 }
@@ -60,6 +66,7 @@ impl quill_api::placeholder::PlaceholderExpansion for WasmPlaceholderExpansion {
         let instance = instance?;
 
         let mut store = store_arc.try_lock().ok()?;
+        let _ = store.set_fuel(WASM_CALL_FUEL);
         if let Ok(func) = instance
             .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_placeholder_request")
         {
@@ -74,16 +81,20 @@ impl quill_api::placeholder::PlaceholderExpansion for WasmPlaceholderExpansion {
 pub struct WasmCommand {
     pub plugin_name: String,
     pub name: String,
-    pub store: Arc<Mutex<Store<()>>>,
+    pub args_spec: Vec<CommandArg>,
+    pub store: Arc<Mutex<Store<WasmStoreData>>>,
     pub instance: Instance,
     pub data: Arc<Mutex<WasmSharedData>>,
 }
 
-impl Command for WasmCommand {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn execute(&self, sender: &CommandSender, args: &[&str], replies: &mut Vec<String>) -> bool {
+impl WasmCommand {
+    fn run(
+        &self,
+        sender: &CommandSender,
+        args: &[&str],
+        parsed: &[CommandArgValue],
+        replies: &mut Vec<String>,
+    ) -> bool {
         let (uuid_hi, uuid_lo) = match sender {
             CommandSender::Player(p) => ((p.uuid >> 64) as i64, p.uuid as i64),
             CommandSender::Console => (0, 0),
@@ -95,6 +106,10 @@ impl Command for WasmCommand {
             };
             d.active_cmd = self.name.clone();
             d.active_args = args.iter().map(|s| s.to_string()).collect();
+            d.active_typed_args = parsed
+                .iter()
+                .map(|arg| serde_json::to_string(arg).unwrap_or_default())
+                .collect();
             d.active_replies.clear();
             d.active_sender_name = match sender {
                 CommandSender::Player(p) => p.name.clone(),
@@ -105,6 +120,7 @@ impl Command for WasmCommand {
         let Ok(mut store) = self.store.lock() else {
             return false;
         };
+        let _ = store.set_fuel(WASM_CALL_FUEL);
 
         let res = if let Ok(func) = self
             .instance
@@ -121,6 +137,30 @@ impl Command for WasmCommand {
 
         res != 0
     }
+}
+
+impl Command for WasmCommand {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn plugin_name(&self) -> Option<&str> {
+        Some(&self.plugin_name)
+    }
+    fn args(&self) -> &[CommandArg] {
+        &self.args_spec
+    }
+    fn execute(&self, sender: &CommandSender, args: &[&str], replies: &mut Vec<String>) -> bool {
+        self.run(sender, args, &[], replies)
+    }
+    fn execute_typed(
+        &self,
+        sender: &CommandSender,
+        args: &[&str],
+        parsed: &[CommandArgValue],
+        replies: &mut Vec<String>,
+    ) -> bool {
+        self.run(sender, args, parsed, replies)
+    }
 
     fn tab_complete(&self, sender: &CommandSender, args: &[&str]) -> Vec<String> {
         let (uuid_hi, uuid_lo) = match sender {
@@ -134,6 +174,7 @@ impl Command for WasmCommand {
             };
             d.active_cmd = self.name.clone();
             d.active_args = args.iter().map(|s| s.to_string()).collect();
+            d.active_typed_args.clear();
             d.active_suggestions.clear();
             d.active_sender_name = match sender {
                 CommandSender::Player(p) => p.name.clone(),
@@ -144,6 +185,7 @@ impl Command for WasmCommand {
         let Ok(mut store) = self.store.lock() else {
             return Vec::new();
         };
+        let _ = store.set_fuel(WASM_CALL_FUEL);
 
         if let Ok(func) = self
             .instance
@@ -162,18 +204,26 @@ impl Command for WasmCommand {
 
 pub struct WasmPluginInstance {
     manifest: PluginManifest,
-    store: Arc<Mutex<Store<()>>>,
+    store: Arc<Mutex<Store<WasmStoreData>>>,
     instance: Instance,
     data: Arc<Mutex<WasmSharedData>>,
 }
 
 impl WasmPluginInstance {
     pub fn load(manifest: PluginManifest, wasm_bytes: &[u8]) -> Result<Self, String> {
-        let engine = Engine::default();
+        let mut config = wasmi::Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|e| format!("Failed to parse WASM module: {e}"))?;
 
-        let mut store = Store::new(&engine, ());
+        let mut store = Store::new(&engine, WasmStoreData {
+            limits: wasmi::StoreLimitsBuilder::new()
+                .memory_size(64 * 1024 * 1024)
+                .build(),
+        });
+        store.limiter(|state| &mut state.limits);
+        let _ = store.set_fuel(1_000_000_000);
         let mut linker = Linker::new(&engine);
 
         // Host imports: logging
@@ -181,7 +231,7 @@ impl WasmPluginInstance {
             .define(
                 "env",
                 "quill_log",
-                wasmi::Func::wrap(&mut store, |_caller: wasmi::Caller<()>, level: i32| {
+                wasmi::Func::wrap(&mut store, |_caller: wasmi::Caller<WasmStoreData>, level: i32| {
                     log::info!("[WASM Plugin] Log level: {level}");
                 }),
             )
@@ -194,7 +244,7 @@ impl WasmPluginInstance {
                 "quill_send_fake_block",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>,
+                    |_caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      x: i32,
@@ -219,7 +269,7 @@ impl WasmPluginInstance {
                 "quill_spawn_virtual_entity",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>,
+                    |_caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      entity_id: i32,
@@ -255,7 +305,7 @@ impl WasmPluginInstance {
                 "quill_destroy_virtual_entity",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, entity_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, entity_id: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -274,7 +324,7 @@ impl WasmPluginInstance {
                 "quill_attach_passengers",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, vehicle_id: i32, passenger_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, vehicle_id: i32, passenger_id: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -293,7 +343,7 @@ impl WasmPluginInstance {
                 "quill_spawn_text_display",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      entity_id: i32,
@@ -332,7 +382,8 @@ impl WasmPluginInstance {
                             billboard as u8,
                             &text,
                             opacity as i8,
-                            see_through != 0,
+                            (see_through & 1) != 0,
+                            (see_through & 2) != 0,
                             background,
                         );
                     },
@@ -347,7 +398,7 @@ impl WasmPluginInstance {
                 "quill_update_text_display",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      entity_id: i32,
@@ -382,7 +433,8 @@ impl WasmPluginInstance {
                             None
                         };
                         let op = if opacity == -999 { None } else { Some(opacity as i8) };
-                        let st = if see_through < 0 { None } else { Some(see_through != 0) };
+                        let st = if see_through < 0 { None } else { Some((see_through & 1) != 0) };
+                        let sh = if see_through < 0 { None } else { Some((see_through & 2) != 0) };
                         let bg = if background == -999 { None } else { Some(background) };
                         crate::virtual_queue::update_text_display(
                             target,
@@ -391,6 +443,7 @@ impl WasmPluginInstance {
                             text.as_deref(),
                             op,
                             st,
+                            sh,
                             bg,
                         );
                     },
@@ -405,7 +458,7 @@ impl WasmPluginInstance {
                 "quill_get_player_entity_id",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64| -> i32 {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::manager::get_player_entity_id(uuid).unwrap_or(-1)
                     },
@@ -420,7 +473,7 @@ impl WasmPluginInstance {
                 "quill_is_player_sneaking",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64| -> i32 {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if crate::manager::is_player_sneaking(uuid) { 1 } else { 0 }
                     },
@@ -435,7 +488,7 @@ impl WasmPluginInstance {
                 "quill_teleport_player",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>,
+                    |_caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      x_bits: i64,
@@ -462,7 +515,7 @@ impl WasmPluginInstance {
                 "quill_set_world_block",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, x: i32, y: i32, z: i32, block_state_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, block_state_id: i32| {
                         crate::virtual_queue::set_world_block(x, y, z, block_state_id as u32);
                     },
                 ),
@@ -476,7 +529,7 @@ impl WasmPluginInstance {
                 "quill_connect_server",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      name_ptr: i32,
@@ -505,7 +558,7 @@ impl WasmPluginInstance {
                 "quill_send_discord_webhook",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      url_ptr: i32,
                      url_len: i32,
                      msg_ptr: i32,
@@ -538,7 +591,7 @@ impl WasmPluginInstance {
                 "quill_storage_set",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>,
+                    move |caller: wasmi::Caller<WasmStoreData>,
                           key_ptr: i32,
                           key_len: i32,
                           val_ptr: i32,
@@ -570,7 +623,7 @@ impl WasmPluginInstance {
                 "quill_storage_get",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>,
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
                           key_ptr: i32,
                           key_len: i32,
                           buf_ptr: i32,
@@ -604,7 +657,7 @@ impl WasmPluginInstance {
                 "quill_file_exists",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, path_ptr: i32, path_len: i32| -> i32 {
+                    move |caller: wasmi::Caller<WasmStoreData>, path_ptr: i32, path_len: i32| -> i32 {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -632,7 +685,7 @@ impl WasmPluginInstance {
                 "quill_write_file",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>,
+                    move |caller: wasmi::Caller<WasmStoreData>,
                           path_ptr: i32,
                           path_len: i32,
                           content_ptr: i32,
@@ -672,7 +725,7 @@ impl WasmPluginInstance {
                 "quill_read_file",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>,
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
                           path_ptr: i32,
                           path_len: i32,
                           buf_ptr: i32,
@@ -710,7 +763,7 @@ impl WasmPluginInstance {
                 "quill_db_execute_sql",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, sql_ptr: i32, sql_len: i32| -> i32 {
+                    move |caller: wasmi::Caller<WasmStoreData>, sql_ptr: i32, sql_len: i32| -> i32 {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -738,7 +791,7 @@ impl WasmPluginInstance {
                 "quill_db_upsert",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>,
+                    move |caller: wasmi::Caller<WasmStoreData>,
                           table_ptr: i32,
                           table_len: i32,
                           key_ptr: i32,
@@ -777,7 +830,7 @@ impl WasmPluginInstance {
                 "quill_db_get",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>,
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
                           table_ptr: i32,
                           table_len: i32,
                           key_ptr: i32,
@@ -820,7 +873,7 @@ impl WasmPluginInstance {
                 "quill_db_delete",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>,
+                    move |caller: wasmi::Caller<WasmStoreData>,
                           table_ptr: i32,
                           table_len: i32,
                           key_ptr: i32,
@@ -859,7 +912,7 @@ impl WasmPluginInstance {
                 "quill_db_select_all",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>,
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
                           table_ptr: i32,
                           table_len: i32,
                           out_ptr: i32,
@@ -889,7 +942,7 @@ impl WasmPluginInstance {
 
         let data = Arc::new(Mutex::new(WasmSharedData::default()));
         let instance_cell: Arc<Mutex<Option<Instance>>> = Arc::new(Mutex::new(None));
-        let store_arc_cell: Arc<Mutex<Option<Arc<Mutex<Store<()>>>>>> = Arc::new(Mutex::new(None));
+        let store_arc_cell: Arc<Mutex<Option<Arc<Mutex<Store<WasmStoreData>>>>>> = Arc::new(Mutex::new(None));
 
         // Host imports: suggest tab completion
         let suggest_data = data.clone();
@@ -899,7 +952,7 @@ impl WasmPluginInstance {
                 "quill_suggest",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, text_ptr: i32, text_len: i32| {
+                    move |caller: wasmi::Caller<WasmStoreData>, text_ptr: i32, text_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -925,7 +978,7 @@ impl WasmPluginInstance {
                 "quill_reply",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, text_ptr: i32, text_len: i32| {
+                    move |caller: wasmi::Caller<WasmStoreData>, text_ptr: i32, text_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -951,7 +1004,7 @@ impl WasmPluginInstance {
                 "quill_get_command_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
                         let cmd = if let Ok(d) = cmd_name_data.lock() {
                             d.active_cmd.clone()
                         } else {
@@ -973,12 +1026,43 @@ impl WasmPluginInstance {
             .map_err(|e| format!("Failed to link quill_get_command_name: {e}"))?;
 
         // Host imports: get argument count
+        let typed_arg_data = data.clone();
+        linker
+            .define(
+                "env",
+                "quill_get_typed_arg",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>, index: i32, out_ptr: i32, out_max: i32| -> i32 {
+                        let text = if let Ok(d) = typed_arg_data.lock() {
+                            if index < 0 || index as usize >= d.active_typed_args.len() {
+                                return -1;
+                            }
+                            d.active_typed_args[index as usize].clone()
+                        } else {
+                            return -1;
+                        };
+                        let bytes = text.as_bytes();
+                        let copy_len = bytes.len().min(out_max.max(0) as usize);
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        {
+                            if mem.write(&mut caller, out_ptr as usize, &bytes[..copy_len]).is_ok() {
+                                return copy_len as i32;
+                            }
+                        }
+                        -1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_typed_arg: {e}"))?;
+
         let arg_count_data = data.clone();
         linker
             .define(
                 "env",
                 "quill_get_arg_count",
-                wasmi::Func::wrap(&mut store, move |_caller: wasmi::Caller<()>| -> i32 {
+                wasmi::Func::wrap(&mut store, move |_caller: wasmi::Caller<WasmStoreData>| -> i32 {
                     if let Ok(d) = arg_count_data.lock() {
                         d.active_args.len() as i32
                     } else {
@@ -996,7 +1080,7 @@ impl WasmPluginInstance {
                 "quill_get_arg",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>, index: i32, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>, index: i32, buf_ptr: i32, max_len: i32| -> i32 {
                         let arg = if let Ok(d) = arg_data.lock() {
                             if index >= 0 && (index as usize) < d.active_args.len() {
                                 d.active_args[index as usize].clone()
@@ -1029,7 +1113,7 @@ impl WasmPluginInstance {
                 "quill_get_sender_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
                         let name = if let Ok(d) = sender_name_data.lock() {
                             d.active_sender_name.clone()
                         } else {
@@ -1057,7 +1141,7 @@ impl WasmPluginInstance {
                 "quill_kick_player",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, reason_ptr: i32, reason_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, reason_ptr: i32, reason_len: i32| {
                         let player_uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let reason = if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1084,7 +1168,7 @@ impl WasmPluginInstance {
                 "quill_broadcast",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, msg_ptr: i32, msg_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, msg_ptr: i32, msg_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -1107,7 +1191,7 @@ impl WasmPluginInstance {
                 "quill_send_message",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, msg_ptr: i32, msg_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, msg_ptr: i32, msg_len: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -1135,7 +1219,7 @@ impl WasmPluginInstance {
                 "quill_find_player_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, buf_ptr: i32, max_len: i32| -> i32 {
+                    |mut caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, buf_ptr: i32, max_len: i32| -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(name) = crate::manager::find_player_name_by_uuid(uuid) {
                             let bytes = name.as_bytes();
@@ -1161,7 +1245,7 @@ impl WasmPluginInstance {
                 "quill_find_player_uuid",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<()>, name_ptr: i32, name_len: i32, hi_ptr: i32, lo_ptr: i32| -> i32 {
+                    |mut caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, hi_ptr: i32, lo_ptr: i32| -> i32 {
                         let name = if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -1198,7 +1282,7 @@ impl WasmPluginInstance {
             .define(
                 "env",
                 "quill_get_online_players_count",
-                wasmi::Func::wrap(&mut store, |_caller: wasmi::Caller<()>| -> i32 {
+                wasmi::Func::wrap(&mut store, |_caller: wasmi::Caller<WasmStoreData>| -> i32 {
                     crate::manager::get_online_player_names().len() as i32
                 }),
             )
@@ -1211,7 +1295,7 @@ impl WasmPluginInstance {
                 "quill_get_online_player_at",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<()>, idx: i32, buf_ptr: i32, max_len: i32| -> i32 {
+                    |mut caller: wasmi::Caller<WasmStoreData>, idx: i32, buf_ptr: i32, max_len: i32| -> i32 {
                         let names = crate::manager::get_online_player_names();
                         if idx >= 0 && (idx as usize) < names.len() {
                             let bytes = names[idx as usize].as_bytes();
@@ -1237,7 +1321,7 @@ impl WasmPluginInstance {
                 "quill_has_permission",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, node_ptr: i32, node_len: i32| -> i32 {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, node_ptr: i32, node_len: i32| -> i32 {
                         if uuid_hi == 0 && uuid_lo == 0 {
                             return 1;
                         }
@@ -1265,7 +1349,7 @@ impl WasmPluginInstance {
                 "quill_set_permission",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, name_ptr: i32, name_len: i32, node_ptr: i32, node_len: i32, val: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, name_ptr: i32, name_len: i32, node_ptr: i32, node_len: i32, val: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1294,7 +1378,7 @@ impl WasmPluginInstance {
                 "quill_unset_permission",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, node_ptr: i32, node_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, node_ptr: i32, node_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1318,7 +1402,7 @@ impl WasmPluginInstance {
                 "quill_set_player_op",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, name_ptr: i32, name_len: i32, op: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, name_ptr: i32, name_len: i32, op: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1342,7 +1426,7 @@ impl WasmPluginInstance {
                 "quill_is_player_op",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64| -> i32 {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if crate::manager::is_player_op(uuid) { 1 } else { 0 }
                     },
@@ -1357,7 +1441,7 @@ impl WasmPluginInstance {
                 "quill_send_action_bar",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, msg_ptr: i32, msg_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, msg_ptr: i32, msg_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1381,7 +1465,7 @@ impl WasmPluginInstance {
                 "quill_send_title",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, title_ptr: i32, title_len: i32, sub_ptr: i32, sub_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, title_ptr: i32, title_len: i32, sub_ptr: i32, sub_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1416,7 +1500,7 @@ impl WasmPluginInstance {
                 "quill_set_gamemode",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, gm: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, gm: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::virtual_queue::set_player_gamemode(uuid, gm);
                     },
@@ -1431,7 +1515,7 @@ impl WasmPluginInstance {
                 "quill_set_flying",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, flying: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, flying: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::virtual_queue::set_player_flying(uuid, flying != 0);
                     },
@@ -1446,7 +1530,7 @@ impl WasmPluginInstance {
                 "quill_set_player_health",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, health_bits: i32, food: i32, sat_bits: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, health_bits: i32, food: i32, sat_bits: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let health = f32::from_bits(health_bits as u32);
                         let sat = f32::from_bits(sat_bits as u32);
@@ -1463,7 +1547,7 @@ impl WasmPluginInstance {
                 "quill_set_player_velocity",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, vx_bits: i64, vy_bits: i64, vz_bits: i64| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, vx_bits: i64, vy_bits: i64, vz_bits: i64| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let vx = f64::from_bits(vx_bits as u64);
                         let vy = f64::from_bits(vy_bits as u64);
@@ -1474,6 +1558,684 @@ impl WasmPluginInstance {
             )
             .map_err(|e| format!("Failed to link quill_set_player_velocity: {e}"))?;
 
+        linker
+            .define(
+                "env",
+                "quill_spawn_entity",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, kind_ptr: i32, kind_len: i32, x_bits: i64, y_bits: i64, z_bits: i64| {
+                        let kind = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; kind_len.max(0) as usize];
+                            if mem.read(&caller, kind_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("").to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        crate::virtual_queue::spawn_entity(
+                            &kind,
+                            f64::from_bits(x_bits as u64),
+                            f64::from_bits(y_bits as u64),
+                            f64::from_bits(z_bits as u64),
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_spawn_entity: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_damage_entity",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, amount_bits: i32| {
+                        crate::virtual_queue::damage_entity(entity_id, f32::from_bits(amount_bits as u32));
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_damage_entity: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_add_potion_effect",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, eff_ptr: i32, eff_len: i32, duration: i32, amplifier: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let effect = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; eff_len.max(0) as usize];
+                            if mem.read(&caller, eff_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("").to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        crate::virtual_queue::add_potion_effect(uuid, &effect, duration, amplifier);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_add_potion_effect: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_clear_potion_effects",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::virtual_queue::clear_potion_effects(uuid);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_clear_potion_effects: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_give_experience",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::virtual_queue::give_experience(uuid, amount);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_give_experience: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_food_level",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, food_level: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::virtual_queue::set_food_level(uuid, food_level);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_food_level: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_broadcast_message",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, msg_ptr: i32, msg_len: i32| {
+                        let msg = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; msg_len.max(0) as usize];
+                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("").to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        crate::virtual_queue::broadcast_message(&msg);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_broadcast_message: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_run_console_command",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, cmd_ptr: i32, cmd_len: i32| {
+                        let cmd = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; cmd_len.max(0) as usize];
+                            if mem.read(&caller, cmd_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("").to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        crate::virtual_queue::run_console_command(&cmd);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_run_console_command: {e}"))?;
+
+        let sched_plugin_later = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_schedule_later",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>, cb_ptr: i32, cb_len: i32, delay: i64| -> i64 {
+                        let cb = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; cb_len.max(0) as usize];
+                            if mem.read(&caller, cb_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("").to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        crate::manager::schedule_later(&sched_plugin_later, &cb, delay.max(1) as u64) as i64
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_schedule_later: {e}"))?;
+
+        let sched_plugin_timer = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_schedule_timer",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>, cb_ptr: i32, cb_len: i32, delay: i64, period: i64| -> i64 {
+                        let cb = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; cb_len.max(0) as usize];
+                            if mem.read(&caller, cb_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("").to_string()
+                            } else {
+                                String::new()
+                            }
+                        } else {
+                            String::new()
+                        };
+                        crate::manager::schedule_timer(
+                            &sched_plugin_timer,
+                            &cb,
+                            delay.max(1) as u64,
+                            period.max(1) as u64,
+                        ) as i64
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_schedule_timer: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_cancel_task",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, task_id: i64| -> i32 {
+                        i32::from(crate::manager::cancel_task(task_id.max(0) as u64))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_cancel_task: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_spawn_item_display",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, item_id: i32, custom_model_data: i32, x_bits: i64, y_bits: i64, z_bits: i64| {
+                        let mut item = quill_api::item::ItemStack::new(item_id, 1);
+                        if custom_model_data > 0 {
+                            item.custom_model_data = Some(custom_model_data);
+                        }
+                        let uuid = (0x0000_1338_0000_0000_u128) | (entity_id as u32 as u128);
+                        crate::virtual_queue::spawn_item_display(
+                            None,
+                            entity_id,
+                            uuid,
+                            f64::from_bits(x_bits as u64),
+                            f64::from_bits(y_bits as u64),
+                            f64::from_bits(z_bits as u64),
+                            item,
+                            [0.0, 0.0, 0.0],
+                            [1.0, 1.0, 1.0],
+                            [0.0, 0.0, 0.0, 1.0],
+                            0,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_spawn_item_display: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_update_display_transform",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     tx_bits: i32,
+                     ty_bits: i32,
+                     tz_bits: i32,
+                     sx_bits: i32,
+                     sy_bits: i32,
+                     sz_bits: i32,
+                     qx_bits: i32,
+                     qy_bits: i32,
+                     qz_bits: i32,
+                     qw_bits: i32,
+                     interp_ticks: i32| {
+                        crate::virtual_queue::update_display_transform(
+                            None,
+                            entity_id,
+                            [
+                                f32::from_bits(tx_bits as u32),
+                                f32::from_bits(ty_bits as u32),
+                                f32::from_bits(tz_bits as u32),
+                            ],
+                            [
+                                f32::from_bits(sx_bits as u32),
+                                f32::from_bits(sy_bits as u32),
+                                f32::from_bits(sz_bits as u32),
+                            ],
+                            [
+                                f32::from_bits(qx_bits as u32),
+                                f32::from_bits(qy_bits as u32),
+                                f32::from_bits(qz_bits as u32),
+                                f32::from_bits(qw_bits as u32),
+                            ],
+                            interp_ticks,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_update_display_transform: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_entity_equipment",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, slot: i32, item_id: i32, custom_model_data: i32| {
+                        let item = if item_id > 0 {
+                            let mut st = quill_api::item::ItemStack::new(item_id, 1);
+                            if custom_model_data > 0 {
+                                st.custom_model_data = Some(custom_model_data);
+                            }
+                            Some(st)
+                        } else {
+                            None
+                        };
+                        crate::virtual_queue::set_entity_equipment(None, entity_id, slot.clamp(0, 255) as u8, item);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_entity_equipment: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_entity_invisible",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, invisible: i32| {
+                        crate::virtual_queue::set_entity_invisible(None, entity_id, invisible != 0);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_entity_invisible: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_block",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32| -> i32 {
+                        crate::manager::get_block(x, y, z)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_block: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_held_item_id",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::get_player_held_item(uuid).0
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_held_item_id: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_held_item_count",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::get_player_held_item(uuid).1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_held_item_count: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_held_item_cmd",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::get_player_held_item(uuid).2
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_held_item_cmd: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_fill_cuboid",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32, state_id: i32| {
+                        crate::virtual_queue::fill_cuboid(
+                            [min_x, min_y, min_z],
+                            [max_x, max_y, max_z],
+                            state_id as u32,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_fill_cuboid: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_chunk_set_block",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, state_id: i32| {
+                        crate::manager::chunk_gen_set_block(x, y, z, state_id as u32);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_chunk_set_block: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_pack_add_file",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, path_ptr: i32, path_len: i32, data_ptr: i32, data_len: i32| {
+                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut pbuf = vec![0u8; path_len.max(0) as usize];
+                            let mut dbuf = vec![0u8; data_len.max(0) as usize];
+                            if mem.read(&caller, path_ptr as usize, &mut pbuf).is_ok()
+                                && mem.read(&caller, data_ptr as usize, &mut dbuf).is_ok()
+                                && let Ok(path) = std::str::from_utf8(&pbuf)
+                            {
+                                crate::pack_server::pack_add_file(path, &dbuf);
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_pack_add_file: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_block_container_size",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32| -> i32 {
+                        crate::manager::get_block_container_size(x, y, z) as i32
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_block_container_size: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_block_container_slot_id",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, slot: i32| -> i32 {
+                        crate::manager::get_block_container_slot(x, y, z, slot.max(0) as usize).0
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_block_container_slot_id: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_block_container_slot_count",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, slot: i32| -> i32 {
+                        crate::manager::get_block_container_slot(x, y, z, slot.max(0) as usize).1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_block_container_slot_count: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_block_container_slot",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, slot: i32, item_id: i32, count: i32| {
+                        let item = (item_id > 0 && count > 0)
+                            .then(|| quill_api::item::ItemStack::new(item_id, count));
+                        crate::virtual_queue::set_block_container_slot([x, y, z], slot.max(0) as usize, item);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_block_container_slot: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_teleport_player_world",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, w_ptr: i32, w_len: i32, x_bits: i64, y_bits: i64, z_bits: i64| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let world = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; w_len.max(0) as usize];
+                            if mem.read(&caller, w_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("minecraft:overworld").to_string()
+                            } else {
+                                "minecraft:overworld".to_string()
+                            }
+                        } else {
+                            "minecraft:overworld".to_string()
+                        };
+                        crate::virtual_queue::teleport_player_world(
+                            uuid,
+                            &world,
+                            f64::from_bits(x_bits as u64),
+                            f64::from_bits(y_bits as u64),
+                            f64::from_bits(z_bits as u64),
+                            0.0,
+                            0.0,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_teleport_player_world: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_spawn_virtual_player",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     target_hi: i64,
+                     target_lo: i64,
+                     entity_id: i32,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     name_ptr: i32,
+                     name_len: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64| {
+                        let target = if target_hi == 0 && target_lo == 0 {
+                            None
+                        } else {
+                            Some(((target_hi as u128) << 64) | (target_lo as u64 as u128))
+                        };
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let name = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; name_len.max(0) as usize];
+                            if mem.read(&caller, name_ptr as usize, &mut buf).is_ok() {
+                                std::str::from_utf8(&buf).unwrap_or("ReplayGhost").to_string()
+                            } else {
+                                "ReplayGhost".to_string()
+                            }
+                        } else {
+                            "ReplayGhost".to_string()
+                        };
+                        crate::virtual_queue::spawn_virtual_player(
+                            target,
+                            entity_id,
+                            uuid,
+                            &name,
+                            f64::from_bits(x_bits as u64),
+                            f64::from_bits(y_bits as u64),
+                            f64::from_bits(z_bits as u64),
+                            0.0,
+                            0.0,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_spawn_virtual_player: {e}"))?;
+
+        let file_plugin = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_save_file",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, data_ptr: i32, data_len: i32| -> i32 {
+                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut nbuf = vec![0u8; name_len.max(0) as usize];
+                            let mut dbuf = vec![0u8; data_len.max(0) as usize];
+                            if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
+                                && mem.read(&caller, data_ptr as usize, &mut dbuf).is_ok()
+                                && let Ok(fname) = std::str::from_utf8(&nbuf)
+                            {
+                                return i32::from(crate::manager::save_plugin_file(&file_plugin, fname, &dbuf));
+                            }
+                        }
+                        0
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_save_file: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_save_schematic",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     min_x: i32,
+                     min_y: i32,
+                     min_z: i32,
+                     max_x: i32,
+                     max_y: i32,
+                     max_z: i32| {
+                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut buf = vec![0u8; name_len.max(0) as usize];
+                            if mem.read(&caller, name_ptr as usize, &mut buf).is_ok()
+                                && let Ok(name) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::save_schematic(
+                                    name,
+                                    [min_x, min_y, min_z],
+                                    [max_x, max_y, max_z],
+                                );
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_save_schematic: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_load_schematic",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, path_ptr: i32, path_len: i32| -> i32 {
+                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut nbuf = vec![0u8; name_len.max(0) as usize];
+                            let mut pbuf = vec![0u8; path_len.max(0) as usize];
+                            if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
+                                && mem.read(&caller, path_ptr as usize, &mut pbuf).is_ok()
+                                && let (Ok(name), Ok(path)) =
+                                    (std::str::from_utf8(&nbuf), std::str::from_utf8(&pbuf))
+                            {
+                                return i32::from(crate::manager::load_schematic(name, path));
+                            }
+                        }
+                        0
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_load_schematic: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_paste_schematic",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, x: i32, y: i32, z: i32, ignore_air: i32| -> i32 {
+                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            let mut nbuf = vec![0u8; name_len.max(0) as usize];
+                            if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
+                                && let Ok(name) = std::str::from_utf8(&nbuf)
+                            {
+                                return i32::from(crate::manager::paste_schematic(
+                                    name,
+                                    x,
+                                    y,
+                                    z,
+                                    ignore_air != 0,
+                                ));
+                            }
+                        }
+                        0
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_paste_schematic: {e}"))?;
+
         // Host imports: play sound
         linker
             .define(
@@ -1481,7 +2243,7 @@ impl WasmPluginInstance {
                 "quill_play_sound",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, sound_ptr: i32, sound_len: i32, category: i32, x_bits: i64, y_bits: i64, z_bits: i64, vol_bits: i32, pitch_bits: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, sound_ptr: i32, sound_len: i32, category: i32, x_bits: i64, y_bits: i64, z_bits: i64, vol_bits: i32, pitch_bits: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -1514,7 +2276,7 @@ impl WasmPluginInstance {
                 "quill_spawn_particle",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, particle_id: i32, x_bits: i64, y_bits: i64, z_bits: i64, ox_bits: i32, oy_bits: i32, oz_bits: i32, count: i32, speed_bits: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, particle_id: i32, x_bits: i64, y_bits: i64, z_bits: i64, ox_bits: i32, oy_bits: i32, oz_bits: i32, count: i32, speed_bits: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -1540,7 +2302,7 @@ impl WasmPluginInstance {
                 "quill_create_explosion",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, x_bits: i64, y_bits: i64, z_bits: i64, power_bits: i32, fire: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, x_bits: i64, y_bits: i64, z_bits: i64, power_bits: i32, fire: i32| {
                         let x = f64::from_bits(x_bits as u64);
                         let y = f64::from_bits(y_bits as u64);
                         let z = f64::from_bits(z_bits as u64);
@@ -1558,7 +2320,7 @@ impl WasmPluginInstance {
                 "quill_set_weather",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, raining: i32, thundering: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, raining: i32, thundering: i32| {
                         crate::virtual_queue::set_weather(raining != 0, thundering != 0);
                     },
                 ),
@@ -1572,7 +2334,7 @@ impl WasmPluginInstance {
                 "quill_set_time",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, time: i64| {
+                    |_caller: wasmi::Caller<WasmStoreData>, time: i64| {
                         crate::virtual_queue::set_time(time);
                     },
                 ),
@@ -1586,13 +2348,36 @@ impl WasmPluginInstance {
                 "quill_give_item",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, item_id: i32, count: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, item_id: i32, count: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::virtual_queue::give_item(uuid, quill_api::ItemStack::new(item_id, count));
                     },
                 ),
             )
             .map_err(|e| format!("Failed to link quill_give_item: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_give_item_named",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, item_ptr: i32, item_len: i32, count: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        {
+                            let mut buf = vec![0u8; item_len.max(0) as usize];
+                            if mem.read(&caller, item_ptr as usize, &mut buf).is_ok() {
+                                if let Ok(item) = std::str::from_utf8(&buf) {
+                                    crate::virtual_queue::give_item_named(uuid, item, count);
+                                }
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_give_item_named: {e}"))?;
 
         // Host imports: open inventory / container GUI
         linker
@@ -1601,7 +2386,7 @@ impl WasmPluginInstance {
                 "quill_open_inventory",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, container_id: i32, menu_type: i32, title_ptr: i32, title_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, container_id: i32, menu_type: i32, title_ptr: i32, title_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
@@ -1625,7 +2410,7 @@ impl WasmPluginInstance {
                 "quill_set_container_slot",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>, uuid_hi: i64, uuid_lo: i64, container_id: i32, slot: i32, item_id: i32, count: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, container_id: i32, slot: i32, item_id: i32, count: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let item = if item_id <= 0 || count <= 0 {
                             None
@@ -1649,7 +2434,7 @@ impl WasmPluginInstance {
                 "quill_register_command",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, name_ptr: i32, name_len: i32| {
+                    move |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -1663,6 +2448,7 @@ impl WasmPluginInstance {
                                                 let cmd = Arc::new(WasmCommand {
                                                     plugin_name: reg_plugin_name.clone(),
                                                     name: clean,
+                                                    args_spec: Vec::new(),
                                                     store: s,
                                                     instance: inst,
                                                     data: reg_data.clone(),
@@ -1679,6 +2465,81 @@ impl WasmPluginInstance {
             )
             .map_err(|e| format!("Failed to link quill_register_command: {e}"))?;
 
+        let alias_plugin_name = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_register_command_alias",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          cmd_ptr: i32,
+                          cmd_len: i32,
+                          alias_ptr: i32,
+                          alias_len: i32| {
+                        let (Some(command), Some(alias)) = (
+                            read_wasm_str(&caller, cmd_ptr, cmd_len),
+                            read_wasm_str(&caller, alias_ptr, alias_len),
+                        ) else {
+                            return;
+                        };
+                        crate::manager::register_command_alias(
+                            &alias_plugin_name,
+                            command.trim().trim_start_matches('/'),
+                            &alias,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_register_command_alias: {e}"))?;
+
+        let reg_args_plugin_name = manifest.name.clone();
+        let reg_args_data = data.clone();
+        let reg_args_store_cell = store_arc_cell.clone();
+        let reg_args_inst_cell = instance_cell.clone();
+        linker
+            .define(
+                "env",
+                "quill_register_command_args",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          name_ptr: i32,
+                          name_len: i32,
+                          args_ptr: i32,
+                          args_len: i32| {
+                        let (Some(name), Some(args)) = (
+                            read_wasm_str(&caller, name_ptr, name_len),
+                            read_wasm_str(&caller, args_ptr, args_len),
+                        ) else {
+                            return;
+                        };
+                        let clean = name.trim().trim_start_matches('/').to_string();
+                        if clean.is_empty() {
+                            return;
+                        }
+                        let args_spec: Vec<CommandArg> = args
+                            .split(',')
+                            .filter_map(CommandArg::from_name)
+                            .collect();
+                        if let Some(inst) = *reg_args_inst_cell.lock().unwrap() {
+                            if let Some(s) = reg_args_store_cell.lock().unwrap().clone() {
+                                let cmd = Arc::new(WasmCommand {
+                                    plugin_name: reg_args_plugin_name.clone(),
+                                    name: clean,
+                                    args_spec,
+                                    store: s,
+                                    instance: inst,
+                                    data: reg_args_data.clone(),
+                                });
+                                crate::manager::register_plugin_command(&reg_args_plugin_name, cmd);
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_register_command_args: {e}"))?;
+
         // Host imports: set scoreboard objective
         linker
             .define(
@@ -1686,7 +2547,7 @@ impl WasmPluginInstance {
                 "quill_set_scoreboard_objective",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      name_ptr: i32,
@@ -1729,7 +2590,7 @@ impl WasmPluginInstance {
                 "quill_set_scoreboard_score",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      obj_ptr: i32,
@@ -1772,7 +2633,7 @@ impl WasmPluginInstance {
                 "quill_reset_scoreboard_score",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      obj_ptr: i32,
@@ -1820,7 +2681,7 @@ impl WasmPluginInstance {
                 "quill_set_scoreboard_team",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      name_ptr: i32,
@@ -1910,7 +2771,7 @@ impl WasmPluginInstance {
                 "quill_show_boss_bar",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      bar_hi: i64,
@@ -1956,7 +2817,7 @@ impl WasmPluginInstance {
                 "quill_update_boss_bar",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>,
+                    |_caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      bar_hi: i64,
@@ -1982,7 +2843,7 @@ impl WasmPluginInstance {
                 "quill_remove_boss_bar",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<()>,
+                    |_caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      bar_hi: i64,
@@ -2006,7 +2867,7 @@ impl WasmPluginInstance {
                 "quill_send_toast",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      title_ptr: i32,
@@ -2054,7 +2915,7 @@ impl WasmPluginInstance {
                 "quill_draw_map",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>,
+                    |caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      map_id: i32,
@@ -2097,7 +2958,7 @@ impl WasmPluginInstance {
                 "quill_set_block_batch",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, blocks_ptr: i32, count: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, blocks_ptr: i32, count: i32| {
                         if count <= 0 {
                             return;
                         }
@@ -2133,7 +2994,7 @@ impl WasmPluginInstance {
                 "quill_register_permission_hook",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |_caller: wasmi::Caller<()>| {
+                    move |_caller: wasmi::Caller<WasmStoreData>| {
                         let store_cell = perm_store_cell.clone();
                         let inst_cell = perm_inst_cell.clone();
                         let d_cell = perm_data.clone();
@@ -2145,6 +3006,7 @@ impl WasmPluginInstance {
                             let instance = *inst_cell.lock().ok()?;
                             let instance = instance?;
                             let mut store = store_arc.try_lock().ok()?;
+                            let _ = store.set_fuel(WASM_CALL_FUEL);
                             if let Ok(func) = instance
                                 .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_check_permission")
                             {
@@ -2171,7 +3033,7 @@ impl WasmPluginInstance {
                 "quill_get_permission_node",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
                         let node = if let Ok(d) = get_perm_data.lock() {
                             d.active_permission_node.clone()
                         } else {
@@ -2200,7 +3062,7 @@ impl WasmPluginInstance {
                 "quill_get_chat_message",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
                         let msg = if let Ok(d) = chat_msg_data.lock() {
                             d.active_chat_message.clone()
                         } else {
@@ -2221,6 +3083,33 @@ impl WasmPluginInstance {
             )
             .map_err(|e| format!("Failed to link quill_get_chat_message: {e}"))?;
 
+        let packet_data = data.clone();
+        linker
+            .define(
+                "env",
+                "quill_get_packet_data",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                        let bytes = if let Ok(d) = packet_data.lock() {
+                            d.active_packet_data.clone()
+                        } else {
+                            return -1;
+                        };
+                        let len = bytes.len().min(max_len.max(0) as usize);
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        {
+                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok() {
+                                return len as i32;
+                            }
+                        }
+                        -1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_packet_data: {e}"))?;
+
         // Host imports: register placeholder expansion from WASM
         let pl_store_cell = store_arc_cell.clone();
         let pl_inst_cell = instance_cell.clone();
@@ -2231,7 +3120,7 @@ impl WasmPluginInstance {
                 "quill_register_placeholder",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, id_ptr: i32, id_len: i32| {
+                    move |caller: wasmi::Caller<WasmStoreData>, id_ptr: i32, id_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -2261,7 +3150,7 @@ impl WasmPluginInstance {
                 "quill_get_placeholder_param",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<()>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
                         let param = if let Ok(d) = ph_param_data.lock() {
                             d.active_placeholder_param.clone()
                         } else {
@@ -2290,7 +3179,7 @@ impl WasmPluginInstance {
                 "quill_set_placeholder_result",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, res_ptr: i32, res_len: i32| {
+                    move |caller: wasmi::Caller<WasmStoreData>, res_ptr: i32, res_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -2315,7 +3204,7 @@ impl WasmPluginInstance {
                 "quill_set_placeholders",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<()>,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
                      uuid_hi: i64,
                      uuid_lo: i64,
                      text_ptr: i32,
@@ -2360,7 +3249,7 @@ impl WasmPluginInstance {
                 "quill_set_chat_format",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<()>, fmt_ptr: i32, fmt_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>, fmt_ptr: i32, fmt_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -2383,7 +3272,7 @@ impl WasmPluginInstance {
                 "quill_set_chat_result",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<()>, res_ptr: i32, res_len: i32| {
+                    move |caller: wasmi::Caller<WasmStoreData>, res_ptr: i32, res_len: i32| {
                         if let Some(mem) =
                             caller.get_export("memory").and_then(wasmi::Extern::into_memory)
                         {
@@ -2400,6 +3289,1870 @@ impl WasmPluginInstance {
                 ),
             )
             .map_err(|e| format!("Failed to link quill_set_chat_result: {e}"))?;
+
+        fn read_wasm_str(caller: &wasmi::Caller<WasmStoreData>, ptr: i32, len: i32) -> Option<String> {
+            let mem = caller
+                .get_export("memory")
+                .and_then(wasmi::Extern::into_memory)?;
+            let mut buf = vec![0u8; len.max(0) as usize];
+            mem.read(caller, ptr as usize, &mut buf).ok()?;
+            String::from_utf8(buf).ok()
+        }
+
+        fn read_wasm_bytes(caller: &wasmi::Caller<WasmStoreData>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+            let mem = caller
+                .get_export("memory")
+                .and_then(wasmi::Extern::into_memory)?;
+            let mut buf = vec![0u8; len.max(0) as usize];
+            mem.read(caller, ptr as usize, &mut buf).ok()?;
+            Some(buf)
+        }
+
+        fn write_wasm_str(
+            caller: &mut wasmi::Caller<WasmStoreData>,
+            ptr: i32,
+            max_len: i32,
+            s: &str,
+        ) -> i32 {
+            let Some(mem) = caller
+                .get_export("memory")
+                .and_then(wasmi::Extern::into_memory)
+            else {
+                return -1;
+            };
+            let bytes = s.as_bytes();
+            let len = bytes.len().min(max_len.max(0) as usize);
+            if mem.write(caller, ptr as usize, &bytes[..len]).is_ok() {
+                len as i32
+            } else {
+                -1
+            }
+        }
+
+        linker
+            .define(
+                "env",
+                "quill_shared_set_str",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, v_ptr: i32, v_len: i32| {
+                        if let (Some(k), Some(v)) = (
+                            read_wasm_str(&caller, k_ptr, k_len),
+                            read_wasm_str(&caller, v_ptr, v_len),
+                        ) {
+                            crate::manager::shared_set_str(k, v);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_set_str: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_get_str",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     k_ptr: i32,
+                     k_len: i32,
+                     out_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(k) = read_wasm_str(&caller, k_ptr, k_len) else {
+                            return -1;
+                        };
+                        let Some(val) = crate::manager::shared_get_str(&k) else {
+                            return -1;
+                        };
+                        write_wasm_str(&mut caller, out_ptr, max_len, &val)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_get_str: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_set_i64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: i64| {
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
+                            crate::manager::shared_set_i64(k, val);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_set_i64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_get_i64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> i64 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .and_then(|k| crate::manager::shared_get_i64(&k))
+                            .unwrap_or(0)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_get_i64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_set_f64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: f64| {
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
+                            crate::manager::shared_set_f64(k, val);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_set_f64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_get_f64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> f64 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .and_then(|k| crate::manager::shared_get_f64(&k))
+                            .unwrap_or(0.0)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_get_f64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_set_bool",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: i32| {
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
+                            crate::manager::shared_set_bool(k, val != 0);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_set_bool: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_get_bool",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> i32 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .and_then(|k| crate::manager::shared_get_bool(&k))
+                            .map_or(-1, i32::from)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_get_bool: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_has",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> i32 {
+                        let Some(k) = read_wasm_str(&caller, k_ptr, k_len) else {
+                            return 0;
+                        };
+                        i32::from(
+                            crate::manager::shared_store()
+                                .read()
+                                .is_ok_and(|s| s.contains_key(&k)),
+                        )
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_has: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_shared_delete",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> i32 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .map_or(0, |k| i32::from(crate::manager::shared_delete(&k)))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_shared_delete: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_set_str",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, v_ptr: i32, v_len: i32| {
+                        if let (Some(k), Some(v)) = (
+                            read_wasm_str(&caller, k_ptr, k_len),
+                            read_wasm_str(&caller, v_ptr, v_len),
+                        ) {
+                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
+                                ctx.set_str(k, v);
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_set_str: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_get_str",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     k_ptr: i32,
+                     k_len: i32,
+                     out_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(k) = read_wasm_str(&caller, k_ptr, k_len) else {
+                            return -1;
+                        };
+                        let val = crate::manager::active_event_context()
+                            .lock()
+                            .ok()
+                            .and_then(|ctx| ctx.get_str(&k).map(str::to_string));
+                        match val {
+                            Some(s) => write_wasm_str(&mut caller, out_ptr, max_len, &s),
+                            None => -1,
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_get_str: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_set_i64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: i64| {
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
+                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
+                                ctx.set_i64(k, val);
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_set_i64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_get_i64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> i64 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .and_then(|k| {
+                                crate::manager::active_event_context()
+                                    .lock()
+                                    .ok()
+                                    .and_then(|ctx| ctx.get_i64(&k))
+                            })
+                            .unwrap_or(0)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_get_i64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_set_f64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: f64| {
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
+                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
+                                ctx.set_f64(k, val);
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_set_f64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_get_f64",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> f64 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .and_then(|k| {
+                                crate::manager::active_event_context()
+                                    .lock()
+                                    .ok()
+                                    .and_then(|ctx| ctx.get_f64(&k))
+                            })
+                            .unwrap_or(0.0)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_get_f64: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_set_bool",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: i32| {
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
+                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
+                                ctx.set_bool(k, val != 0);
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_set_bool: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_event_get_bool",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32| -> i32 {
+                        read_wasm_str(&caller, k_ptr, k_len)
+                            .and_then(|k| {
+                                crate::manager::active_event_context()
+                                    .lock()
+                                    .ok()
+                                    .and_then(|ctx| ctx.get_bool(&k))
+                            })
+                            .map_or(-1, i32::from)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_event_get_bool: {e}"))?;
+
+        let prio_plugin_name = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_set_event_priority",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>, ev_ptr: i32, ev_len: i32, prio: i32| -> i32 {
+                        let Some(ev) = read_wasm_str(&caller, ev_ptr, ev_len) else {
+                            return 0;
+                        };
+                        let Some(p) = u8::try_from(prio)
+                            .ok()
+                            .and_then(quill_api::event::EventPriority::from_u8)
+                        else {
+                            return 0;
+                        };
+                        crate::manager::set_plugin_event_priority(&prio_plugin_name, &ev, p);
+                        1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_event_priority: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_register_custom_item",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     base_ptr: i32,
+                     base_len: i32,
+                     cmd: i32| {
+                        let Some(name) = read_wasm_str(&caller, name_ptr, name_len) else {
+                            return;
+                        };
+                        let Some(base) = read_wasm_str(&caller, base_ptr, base_len) else {
+                            return;
+                        };
+                        let cmd = (cmd != 0 && cmd != i32::MIN).then_some(cmd);
+                        crate::manager::register_custom_item(&name, &base, None, cmd);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_register_custom_item: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_packet_data",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, ptr: i32, len: i32| {
+                        if let Some(bytes) = read_wasm_bytes(&caller, ptr, len) {
+                            crate::manager::set_packet_data_override(bytes);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_packet_data: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_register_custom_block",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     state_id: i32| {
+                        if let Some(name) = read_wasm_str(&caller, name_ptr, name_len) {
+                            crate::manager::register_custom_block(&name, state_id as u32);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_register_custom_block: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_register_custom_entity",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     base_ptr: i32,
+                     base_len: i32| {
+                        let Some(name) = read_wasm_str(&caller, name_ptr, name_len) else {
+                            return;
+                        };
+                        let Some(base) = read_wasm_str(&caller, base_ptr, base_len) else {
+                            return;
+                        };
+                        crate::manager::register_custom_entity(&name, &base);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_register_custom_entity: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_custom_block",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, ptr: i32, len: i32| {
+                        if let Some(name) = read_wasm_str(&caller, ptr, len) {
+                            crate::virtual_queue::set_custom_block(x, y, z, &name);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_custom_block: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_custom_block_hardness",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, ptr: i32, len: i32, hardness: f32| {
+                        if let Some(name) = read_wasm_str(&caller, ptr, len) {
+                            crate::manager::set_custom_block_hardness(&name, hardness);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_custom_block_hardness: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_custom_block_drops",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     item_ptr: i32,
+                     item_len: i32,
+                     count: i32| {
+                        if let (Some(name), Some(item)) = (
+                            read_wasm_str(&caller, name_ptr, name_len),
+                            read_wasm_str(&caller, item_ptr, item_len),
+                        ) {
+                            crate::manager::set_custom_block_drops(
+                                &name,
+                                &item,
+                                count.max(1) as u32,
+                            );
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_custom_block_drops: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_custom_entity_health",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>, ptr: i32, len: i32, health: f32| {
+                        if let Some(name) = read_wasm_str(&caller, ptr, len) {
+                            crate::manager::set_custom_entity_health(&name, health);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_custom_entity_health: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_offline_player_data",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          uuid_hi: i64,
+                          uuid_lo: i64,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let Some(data) = crate::manager::load_offline_player_data(uuid) else {
+                            return -1;
+                        };
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &data.to_string())
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_offline_player_data: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_player_position",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     out_ptr: i32|
+                     -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let Some((x, y, z, yaw, pitch)) =
+                            crate::manager::get_player_position(uuid)
+                        else {
+                            return -1;
+                        };
+                        let mut bytes = Vec::with_capacity(32);
+                        bytes.extend_from_slice(&x.to_le_bytes());
+                        bytes.extend_from_slice(&y.to_le_bytes());
+                        bytes.extend_from_slice(&z.to_le_bytes());
+                        bytes.extend_from_slice(&yaw.to_le_bytes());
+                        bytes.extend_from_slice(&pitch.to_le_bytes());
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            && mem.write(&mut caller, out_ptr as usize, &bytes).is_ok()
+                        {
+                            return 1;
+                        }
+                        -1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_player_position: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_player_health",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     out_ptr: i32|
+                     -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let Some((health, food)) = crate::manager::get_player_health(uuid) else {
+                            return -1;
+                        };
+                        let mut bytes = Vec::with_capacity(8);
+                        bytes.extend_from_slice(&health.to_le_bytes());
+                        bytes.extend_from_slice(&food.to_le_bytes());
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            && mem.write(&mut caller, out_ptr as usize, &bytes).is_ok()
+                        {
+                            return 1;
+                        }
+                        -1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_player_health: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_pack_build_and_serve",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     url_ptr: i32,
+                     url_max: i32,
+                     hash_ptr: i32,
+                     hash_max: i32|
+                     -> i32 {
+                        let (url, hash) = crate::pack_server::pack_build_and_serve();
+                        let url_len = write_wasm_str(&mut caller, url_ptr, url_max, &url);
+                        let hash_len = write_wasm_str(&mut caller, hash_ptr, hash_max, &hash);
+                        if url_len >= 0 && hash_len >= 0 { 1 } else { -1 }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_pack_build_and_serve: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_send_resource_pack",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     url_ptr: i32,
+                     url_len: i32,
+                     hash_ptr: i32,
+                     hash_len: i32,
+                     required: i32,
+                     prompt_ptr: i32,
+                     prompt_len: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let Some(url) = read_wasm_str(&caller, url_ptr, url_len) else {
+                            return;
+                        };
+                        let Some(hash) = read_wasm_str(&caller, hash_ptr, hash_len) else {
+                            return;
+                        };
+                        let prompt = if prompt_len > 0 {
+                            read_wasm_str(&caller, prompt_ptr, prompt_len)
+                        } else {
+                            None
+                        };
+                        crate::virtual_queue::send_resource_pack(
+                            uuid,
+                            &url,
+                            &hash,
+                            required != 0,
+                            prompt.as_deref(),
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_send_resource_pack: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_teleport_virtual_entity",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     target_hi: i64,
+                     target_lo: i64,
+                     entity_id: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64,
+                     yaw_bits: i32,
+                     pitch_bits: i32| {
+                        let target = if target_hi == 0 && target_lo == 0 {
+                            None
+                        } else {
+                            Some(((target_hi as u128) << 64) | (target_lo as u64 as u128))
+                        };
+                        crate::virtual_queue::teleport_virtual_entity(
+                            target,
+                            entity_id,
+                            f64::from_bits(x_bits as u64),
+                            f64::from_bits(y_bits as u64),
+                            f64::from_bits(z_bits as u64),
+                            f32::from_bits(yaw_bits as u32),
+                            f32::from_bits(pitch_bits as u32),
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_teleport_virtual_entity: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_drop_item",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, x: f64, y: f64, z: f64, item_id: i32, count: i32| {
+                        crate::virtual_queue::drop_item(
+                            x,
+                            y,
+                            z,
+                            quill_api::item::ItemStack::new(item_id, count.max(1)),
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_drop_item: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_summon_entity",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     kind_ptr: i32,
+                     kind_len: i32,
+                     x: f64,
+                     y: f64,
+                     z: f64,
+                     nbt_ptr: i32,
+                     nbt_len: i32| {
+                        let Some(kind) = read_wasm_str(&caller, kind_ptr, kind_len) else {
+                            return;
+                        };
+                        let nbt = if nbt_len > 0 {
+                            read_wasm_str(&caller, nbt_ptr, nbt_len)
+                        } else {
+                            None
+                        };
+                        crate::virtual_queue::summon_entity(&kind, x, y, z, nbt.as_deref());
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_summon_entity: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_death_keep",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     keep_inventory: i32,
+                     keep_level: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::set_death_keep(
+                            uuid,
+                            keep_inventory != 0,
+                            keep_level != 0,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_death_keep: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_create_custom_inventory",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     id: i32,
+                     size: i32,
+                     title_ptr: i32,
+                     title_len: i32| {
+                        let title = read_wasm_str(&caller, title_ptr, title_len).unwrap_or_default();
+                        crate::manager::create_custom_inventory(id, size.max(0) as usize, &title);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_create_custom_inventory: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_remove_custom_inventory",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, id: i32| -> i32 {
+                        i32::from(crate::manager::remove_custom_inventory(id))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_remove_custom_inventory: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_custom_inventory_slot",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     id: i32,
+                     slot: i32,
+                     item_id: i32,
+                     count: i32,
+                     name_ptr: i32,
+                     name_len: i32,
+                     custom_model_data: i32| {
+                        let name = if name_len > 0 {
+                            read_wasm_str(&caller, name_ptr, name_len)
+                        } else {
+                            None
+                        };
+                        let item = (item_id > 0 && count > 0).then(|| {
+                            let mut stack = quill_api::item::ItemStack::new(item_id, count);
+                            stack.custom_name = name;
+                            if custom_model_data != 0 && custom_model_data != i32::MIN {
+                                stack.custom_model_data = Some(custom_model_data);
+                            }
+                            stack
+                        });
+                        crate::manager::set_custom_inventory_slot(
+                            id,
+                            slot.max(0) as usize,
+                            item,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_custom_inventory_slot: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_open_custom_inventory",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     id: i32,
+                     menu_type: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::open_custom_inventory(uuid, id, menu_type);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_open_custom_inventory: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_custom_inventory_interactive",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, id: i32, interactive: i32| {
+                        crate::manager::set_custom_inventory_interactive(id, interactive != 0);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_custom_inventory_interactive: {e}"))?;
+
+        let address_data = data.clone();
+        linker
+            .define(
+                "env",
+                "quill_get_player_address",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                        let address = if let Ok(d) = address_data.lock() {
+                            d.active_address.clone()
+                        } else {
+                            return -1;
+                        };
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &address)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_player_address: {e}"))?;
+
+        let event_name_data = data.clone();
+        linker
+            .define(
+                "env",
+                "quill_get_event_name",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                        let name = if let Ok(d) = event_name_data.lock() {
+                            d.active_event_name.clone()
+                        } else {
+                            return -1;
+                        };
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &name)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_event_name: {e}"))?;
+
+        let event_payload_data = data.clone();
+        linker
+            .define(
+                "env",
+                "quill_get_event_payload",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                        let payload = if let Ok(d) = event_payload_data.lock() {
+                            d.active_event_payload.clone()
+                        } else {
+                            return -1;
+                        };
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &payload)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_event_payload: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_find_known_uuid_by_name",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     hi_ptr: i32,
+                     lo_ptr: i32|
+                     -> i32 {
+                        let Some(name) = read_wasm_str(&caller, name_ptr, name_len) else {
+                            return 0;
+                        };
+                        let Some(uuid) = crate::manager::find_known_uuid_by_name(&name) else {
+                            return 0;
+                        };
+                        let hi = ((uuid >> 64) as i64).to_le_bytes();
+                        let lo = (uuid as i64).to_le_bytes();
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            && mem.write(&mut caller, hi_ptr as usize, &hi).is_ok()
+                            && mem.write(&mut caller, lo_ptr as usize, &lo).is_ok()
+                        {
+                            return 1;
+                        }
+                        0
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_find_known_uuid_by_name: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_known_names",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let text = serde_json::to_string(&crate::manager::get_known_names(uuid))
+                            .unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_known_names: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_known_ips",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let text = serde_json::to_string(&crate::manager::get_known_ips(uuid))
+                            .unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_known_ips: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_known_uuids_by_ip",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     ip_ptr: i32,
+                     ip_len: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(ip) = read_wasm_str(&caller, ip_ptr, ip_len) else {
+                            return -1;
+                        };
+                        let ids: Vec<String> = crate::manager::get_known_uuids_by_ip(&ip)
+                            .into_iter()
+                            .map(|u| u.to_string())
+                            .collect();
+                        let text = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_known_uuids_by_ip: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_known_uuids_by_name",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(name) = read_wasm_str(&caller, name_ptr, name_len) else {
+                            return -1;
+                        };
+                        let ids: Vec<String> = crate::manager::get_known_uuids_by_name(&name)
+                            .into_iter()
+                            .map(|u| u.to_string())
+                            .collect();
+                        let text = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_known_uuids_by_name: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_read_server_file",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     path_ptr: i32,
+                     path_len: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(path) = read_wasm_str(&caller, path_ptr, path_len) else {
+                            return -1;
+                        };
+                        let Some(bytes) = crate::manager::read_server_file(&path) else {
+                            return -1;
+                        };
+                        let len = bytes.len().min(max_len.max(0) as usize);
+                        if let Some(mem) =
+                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            && mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok()
+                        {
+                            return bytes.len() as i32;
+                        }
+                        -1
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_read_server_file: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_write_server_file",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     path_ptr: i32,
+                     path_len: i32,
+                     data_ptr: i32,
+                     data_len: i32|
+                     -> i32 {
+                        let Some(path) = read_wasm_str(&caller, path_ptr, path_len) else {
+                            return 0;
+                        };
+                        let Some(data) = read_wasm_bytes(&caller, data_ptr, data_len) else {
+                            return 0;
+                        };
+                        i32::from(crate::manager::write_server_file(&path, &data))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_write_server_file: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_pdc_set",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     scope_ptr: i32,
+                     scope_len: i32,
+                     key_ptr: i32,
+                     key_len: i32,
+                     value_ptr: i32,
+                     value_len: i32| {
+                        let Some(scope) = read_wasm_str(&caller, scope_ptr, scope_len) else {
+                            return;
+                        };
+                        let Some(key) = read_wasm_str(&caller, key_ptr, key_len) else {
+                            return;
+                        };
+                        let Some(value) = read_wasm_str(&caller, value_ptr, value_len) else {
+                            return;
+                        };
+                        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&value) {
+                            crate::manager::pdc_set(&scope, &key, value);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_pdc_set: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_pdc_get",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     scope_ptr: i32,
+                     scope_len: i32,
+                     key_ptr: i32,
+                     key_len: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(scope) = read_wasm_str(&caller, scope_ptr, scope_len) else {
+                            return -1;
+                        };
+                        let Some(key) = read_wasm_str(&caller, key_ptr, key_len) else {
+                            return -1;
+                        };
+                        let Some(value) = crate::manager::pdc_get(&scope, &key) else {
+                            return -1;
+                        };
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &value.to_string())
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_pdc_get: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_pdc_delete",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     scope_ptr: i32,
+                     scope_len: i32,
+                     key_ptr: i32,
+                     key_len: i32|
+                     -> i32 {
+                        let (Some(scope), Some(key)) = (
+                            read_wasm_str(&caller, scope_ptr, scope_len),
+                            read_wasm_str(&caller, key_ptr, key_len),
+                        ) else {
+                            return 0;
+                        };
+                        i32::from(crate::manager::pdc_delete(&scope, &key))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_pdc_delete: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_pdc_keys",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     scope_ptr: i32,
+                     scope_len: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(scope) = read_wasm_str(&caller, scope_ptr, scope_len) else {
+                            return -1;
+                        };
+                        let text =
+                            serde_json::to_string(&crate::manager::pdc_keys(&scope))
+                                .unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_pdc_keys: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_economy_balance",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> f64 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::economy_balance(uuid)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_economy_balance: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_economy_set_balance",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: f64| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::economy_set_balance(uuid, amount);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_economy_set_balance: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_economy_deposit",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: f64| -> f64 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::economy_deposit(uuid, amount)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_economy_deposit: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_economy_withdraw",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: f64| -> f64 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        crate::manager::economy_withdraw(uuid, amount).unwrap_or(-1.0)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_economy_withdraw: {e}"))?;
+
+        let async_plugin = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_schedule_async_later",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |caller: wasmi::Caller<WasmStoreData>, cb_ptr: i32, cb_len: i32, delay_ms: i64| {
+                        if let Some(callback) = read_wasm_str(&caller, cb_ptr, cb_len) {
+                            crate::manager::schedule_async_later(
+                                &async_plugin,
+                                &callback,
+                                delay_ms.max(0) as u64,
+                            );
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_schedule_async_later: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_write_offline_player_data",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     snbt_ptr: i32,
+                     snbt_len: i32|
+                     -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let Some(snbt) = read_wasm_str(&caller, snbt_ptr, snbt_len) else {
+                            return 0;
+                        };
+                        i32::from(crate::manager::write_offline_player_data(uuid, &snbt))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_write_offline_player_data: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_custom_inventory_slot",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     id: i32,
+                     slot: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(item) =
+                            crate::manager::get_custom_inventory_slot(id, slot.max(0) as usize)
+                        else {
+                            return -1;
+                        };
+                        let value = serde_json::json!({
+                            "item_id": item.item_id,
+                            "count": item.count,
+                            "custom_name": item.custom_name,
+                            "custom_model_data": item.custom_model_data,
+                        });
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &value.to_string())
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_custom_inventory_slot: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_entities",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                        let list: Vec<serde_json::Value> = crate::manager::list_entity_snapshots()
+                            .into_iter()
+                            .map(|e| {
+                                serde_json::json!({
+                                    "id": e.id,
+                                    "kind": e.kind,
+                                    "x": e.x,
+                                    "y": e.y,
+                                    "z": e.z,
+                                    "health": e.health,
+                                })
+                            })
+                            .collect();
+                        let text = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_entities: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_entity",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     id: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let Some(e) = crate::manager::get_entity_snapshot(id) else {
+                            return -1;
+                        };
+                        let value = serde_json::json!({
+                            "id": e.id,
+                            "kind": e.kind,
+                            "x": e.x,
+                            "y": e.y,
+                            "z": e.z,
+                            "health": e.health,
+                        });
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &value.to_string())
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_entity: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_tcp_connect",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     host_ptr: i32,
+                     host_len: i32,
+                     port: i32,
+                     timeout_ms: i64|
+                     -> i64 {
+                        let Some(host) = read_wasm_str(&caller, host_ptr, host_len) else {
+                            return -1;
+                        };
+                        match crate::net::tcp_connect(&host, port as u16, timeout_ms.max(1) as u64) {
+                            Ok(id) => id as i64,
+                            Err(_) => -1,
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_tcp_connect: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_tcp_send",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     id: i64,
+                     ptr: i32,
+                     len: i32|
+                     -> i32 {
+                        let Some(data) = read_wasm_bytes(&caller, ptr, len) else {
+                            return -1;
+                        };
+                        match crate::net::tcp_send(id as u64, &data) {
+                            Ok(sent) => sent as i32,
+                            Err(_) => -1,
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_tcp_send: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_tcp_recv",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     id: i64,
+                     out_ptr: i32,
+                     max_len: i32,
+                     timeout_ms: i64|
+                     -> i32 {
+                        match crate::net::tcp_recv(
+                            id as u64,
+                            max_len.max(0) as usize,
+                            timeout_ms.max(1) as u64,
+                        ) {
+                            Ok(bytes) => {
+                                if let Some(mem) = caller
+                                    .get_export("memory")
+                                    .and_then(wasmi::Extern::into_memory)
+                                    && mem.write(&mut caller, out_ptr as usize, &bytes).is_ok()
+                                {
+                                    bytes.len() as i32
+                                } else {
+                                    -1
+                                }
+                            }
+                            Err(e) if e == "timeout" => -2,
+                            Err(_) => -1,
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_tcp_recv: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_tcp_close",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, id: i64| -> i32 {
+                        i32::from(crate::net::tcp_close(id as u64))
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_tcp_close: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_tcp_listen",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     host_ptr: i32,
+                     host_len: i32,
+                     port: i32|
+                     -> i64 {
+                        let Some(host) = read_wasm_str(&caller, host_ptr, host_len) else {
+                            return -1;
+                        };
+                        match crate::net::tcp_listen(&host, port as u16) {
+                            Ok(id) => id as i64,
+                            Err(_) => -1,
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_tcp_listen: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_tcp_accept",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, id: i64, timeout_ms: i64| -> i64 {
+                        match crate::net::tcp_accept(id as u64, timeout_ms.max(1) as u64) {
+                            Ok(conn) => conn as i64,
+                            Err(_) => -1,
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_tcp_accept: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_mob_navigate",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     x: f64,
+                     y: f64,
+                     z: f64,
+                     reach: i32,
+                     speed: f64| {
+                        crate::virtual_queue::mob_navigate(
+                            entity_id, x, y, z, reach, speed,
+                        );
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_mob_navigate: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_mob_follow",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     target_entity_id: i32,
+                     speed: f64| {
+                        crate::virtual_queue::mob_follow(entity_id, target_entity_id, speed);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_mob_follow: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_mob_stop",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32| {
+                        crate::virtual_queue::mob_stop(entity_id);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_mob_stop: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_mob_look_at",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     x: f64,
+                     y: f64,
+                     z: f64| {
+                        crate::virtual_queue::mob_look_at(entity_id, x, y, z);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_mob_look_at: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_mob_attack",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, target_entity_id: i32| {
+                        crate::virtual_queue::mob_attack(entity_id, target_entity_id);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_mob_attack: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_entity_rotation",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     yaw: f32,
+                     pitch: f32| {
+                        crate::virtual_queue::set_entity_rotation(entity_id, yaw, pitch);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_entity_rotation: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_merge_entity_nbt",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     nbt_ptr: i32,
+                     nbt_len: i32| {
+                        if let Some(nbt) = read_wasm_str(&caller, nbt_ptr, nbt_len) {
+                            crate::virtual_queue::merge_entity_nbt(entity_id, &nbt);
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_merge_entity_nbt: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_set_player_inventory_slot",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     slot: i32,
+                     item_id: i32,
+                     count: i32| {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let item = (item_id > 0).then(|| {
+                            quill_api::item::ItemStack::new(item_id, count.max(1))
+                        });
+                        crate::virtual_queue::set_player_inventory_slot(uuid, slot, item);
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_set_player_inventory_slot: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_get_player_inventory",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
+                        let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                        let Some(inventory) = crate::manager::get_player_inventory(uuid) else {
+                            return -1;
+                        };
+                        let list: Vec<serde_json::Value> = inventory
+                            .into_iter()
+                            .enumerate()
+                            .filter_map(|(i, item)| {
+                                item.map(|item| {
+                                    serde_json::json!({
+                                        "slot": i,
+                                        "item_id": item.item_id,
+                                        "count": item.count,
+                                        "custom_name": item.custom_name,
+                                        "custom_model_data": item.custom_model_data,
+                                    })
+                                })
+                            })
+                            .collect();
+                        let text = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+                        write_wasm_str(&mut caller, buf_ptr, max_len, &text)
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_get_player_inventory: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_list_ops",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>, out_ptr: i32, out_max: i32| -> i32 {
+                        let payload = serde_json::json!({
+                            "ops": crate::manager::api_op_names(),
+                            "actions": quill_api::virtual_world::ACTION_NAMES,
+                        });
+                        write_wasm_str(&mut caller, out_ptr, out_max, &payload.to_string())
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_list_ops: {e}"))?;
+
+        linker
+            .define(
+                "env",
+                "quill_call",
+                wasmi::Func::wrap(
+                    &mut store,
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     op_ptr: i32,
+                     op_len: i32,
+                     args_ptr: i32,
+                     args_len: i32,
+                     out_ptr: i32,
+                     out_max: i32|
+                     -> i32 {
+                        let Some(op) = read_wasm_str(&caller, op_ptr, op_len) else {
+                            let err = serde_json::json!({
+                                "ok": false,
+                                "error": "invalid op string"
+                            });
+                            return write_wasm_str(
+                                &mut caller,
+                                out_ptr,
+                                out_max,
+                                &err.to_string(),
+                            );
+                        };
+                        let args_text = if args_len > 0 {
+                            read_wasm_str(&caller, args_ptr, args_len).unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
+                        let args = if args_text.trim().is_empty() {
+                            serde_json::Value::Null
+                        } else {
+                            match serde_json::from_str::<serde_json::Value>(&args_text) {
+                                Ok(value) => value,
+                                Err(e) => {
+                                    let err = serde_json::json!({
+                                        "ok": false,
+                                        "error": format!("invalid args JSON: {e}")
+                                    });
+                                    return write_wasm_str(
+                                        &mut caller,
+                                        out_ptr,
+                                        out_max,
+                                        &err.to_string(),
+                                    );
+                                }
+                            }
+                        };
+                        let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            crate::manager::api_call(&op, &args)
+                        }));
+                        let payload = match response {
+                            Ok(Ok(result)) => serde_json::json!({
+                                "ok": true,
+                                "result": result
+                            }),
+                            Ok(Err(error)) => serde_json::json!({
+                                "ok": false,
+                                "error": error
+                            }),
+                            Err(_) => serde_json::json!({
+                                "ok": false,
+                                "error": "internal quill error"
+                            }),
+                        };
+                        write_wasm_str(&mut caller, out_ptr, out_max, &payload.to_string())
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_call: {e}"))?;
+
+        let action_plugin_name = manifest.name.clone();
+        linker
+            .define(
+                "env",
+                "quill_action",
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          json_ptr: i32,
+                          json_len: i32,
+                          err_ptr: i32,
+                          err_max: i32|
+                     -> i32 {
+                        let Some(text) = read_wasm_str(&caller, json_ptr, json_len) else {
+                            let _ = write_wasm_str(
+                                &mut caller,
+                                err_ptr,
+                                err_max,
+                                "invalid action JSON",
+                            );
+                            return 0;
+                        };
+                        match serde_json::from_str::<quill_api::virtual_world::VirtualAction>(
+                            &text,
+                        ) {
+                            Ok(action) => {
+                                crate::virtual_queue::push_action_from(
+                                    &action_plugin_name,
+                                    action,
+                                );
+                                1
+                            }
+                            Err(e) => {
+                                let _ = write_wasm_str(
+                                    &mut caller,
+                                    err_ptr,
+                                    err_max,
+                                    &format!("invalid action: {e}"),
+                                );
+                                0
+                            }
+                        }
+                    },
+                ),
+            )
+            .map_err(|e| format!("Failed to link quill_action: {e}"))?;
 
         let instance = linker
             .instantiate_and_start(&mut store, &module)
@@ -2436,8 +5189,13 @@ impl Plugin for WasmPluginInstance {
         }
     }
 
+    fn event_priority(&self, event_name: &str) -> quill_api::event::EventPriority {
+        crate::manager::get_plugin_event_priority(&self.manifest.name, event_name)
+    }
+
     fn on_enable(&mut self) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), ()>(&*store, "quill_on_enable")
@@ -2454,9 +5212,20 @@ impl Plugin for WasmPluginInstance {
         for cmd_name in &self.manifest.commands {
             let clean = cmd_name.trim().trim_start_matches('/').to_string();
             if !clean.is_empty() {
+                let args_spec = self
+                    .manifest
+                    .command_args
+                    .get(&clean)
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|name| CommandArg::from_name(name))
+                            .collect()
+                    })
+                    .unwrap_or_default();
                 let cmd = Arc::new(WasmCommand {
                     plugin_name: self.manifest.name.clone(),
                     name: clean,
+                    args_spec,
                     store: self.store.clone(),
                     instance: self.instance,
                     data: self.data.clone(),
@@ -2469,6 +5238,7 @@ impl Plugin for WasmPluginInstance {
     fn on_disable(&mut self) {
         crate::manager::unregister_plugin_commands(&self.manifest.name);
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), ()>(&*store, "quill_on_disable")
@@ -2485,6 +5255,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_server_tick(&mut self, event: &ServerTickEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64,), ()>(&*store, "quill_on_tick")
@@ -2496,6 +5267,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_block_break(&mut self, event: &mut BlockBreakEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self.instance.get_typed_func::<
                 (i64, i64, i32, i32, i32),
                 i32,
@@ -2516,11 +5288,16 @@ impl Plugin for WasmPluginInstance {
 
     fn on_player_chat(&mut self, event: &mut PlayerChatEvent) {
         if let Ok(mut d) = self.data.lock() {
-            d.active_chat_message = event.message.clone();
+            d.active_chat_message = event
+                .formatted
+                .as_deref()
+                .unwrap_or(&event.message)
+                .to_string();
             d.active_sender_name = event.player.name.clone();
             d.active_chat_result = None;
         }
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_chat")
@@ -2543,6 +5320,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_player_command(&mut self, event: &mut PlayerCommandPreprocessEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_command")
@@ -2560,6 +5338,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_player_move(&mut self, event: &mut PlayerMoveEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64, i64, i64, i64, i64, i64, i64), i32>(
@@ -2587,7 +5366,11 @@ impl Plugin for WasmPluginInstance {
     }
 
     fn on_packet_send(&mut self, event: &mut PacketSendEvent) {
+        if let Ok(mut d) = self.data.lock() {
+            d.active_packet_data = event.data.clone();
+        }
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_packet_send")
@@ -2604,7 +5387,11 @@ impl Plugin for WasmPluginInstance {
     }
 
     fn on_packet_receive(&mut self, event: &mut PacketReceiveEvent) {
+        if let Ok(mut d) = self.data.lock() {
+            d.active_packet_data = event.data.clone();
+        }
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_packet_receive")
@@ -2622,6 +5409,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_plugin_message(&mut self, event: &mut PluginMessageEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_plugin_message")
@@ -2640,6 +5428,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_player_interact(&mut self, event: &mut PlayerInteractEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self.instance.get_typed_func::<
                 (i64, i64, i32, i32, i32, i32, i32),
                 i32,
@@ -2668,12 +5457,91 @@ impl Plugin for WasmPluginInstance {
         }
     }
 
+    fn on_player_bucket_empty(&mut self, event: &mut PlayerBucketEmptyEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_player_bucket_empty",
+                )
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_bucket_fill(&mut self, event: &mut PlayerBucketFillEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_player_bucket_fill",
+                )
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_shear_entity(&mut self, event: &mut PlayerShearEntityEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32), i32>(
+                    &*store,
+                    "quill_on_player_shear_entity",
+                )
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        uuid_hi,
+                        uuid_lo,
+                        event.entity_id,
+                        i32::from(event.off_hand),
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
     fn on_player_login(&mut self, event: &mut PlayerLoginEvent) {
         if let Ok(mut d) = self.data.lock() {
             d.active_replies.clear();
             d.active_sender_name = event.player.name.clone();
+            d.active_address = event.address.clone();
         }
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_login")
@@ -2697,6 +5565,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_player_join(&mut self, event: &PlayerJoinEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_join")
@@ -2710,6 +5579,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_player_quit(&mut self, event: &PlayerQuitEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i64, i64), ()>(&*store, "quill_on_player_quit")
@@ -2723,6 +5593,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_block_place(&mut self, event: &mut BlockPlaceEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self.instance.get_typed_func::<
                 (i64, i64, i32, i32, i32),
                 i32,
@@ -2743,6 +5614,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_entity_damage(&mut self, event: &mut EntityDamageEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self.instance.get_typed_func::<
                 (i32, i64, i64, i32),
                 i32,
@@ -2763,6 +5635,7 @@ impl Plugin for WasmPluginInstance {
 
     fn on_inventory_click(&mut self, event: &mut InventoryClickEvent) {
         if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self.instance.get_typed_func::<
                 (i64, i64, i32, i32, i32, i32),
                 i32,
@@ -2777,6 +5650,1495 @@ impl Plugin for WasmPluginInstance {
                         event.cancelled = true;
                     }
                 }
+            }
+        }
+    }
+
+    fn on_player_death(&mut self, event: &PlayerDeathEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), ()>(&*store, "quill_on_player_death")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(&mut *store, (uuid_hi, uuid_lo));
+            }
+        }
+    }
+
+    fn on_player_respawn(&mut self, event: &mut PlayerRespawnEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), ()>(&*store, "quill_on_player_respawn")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(&mut *store, (uuid_hi, uuid_lo));
+            }
+        }
+    }
+
+    fn on_player_teleport(&mut self, event: &mut PlayerTeleportEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<
+                (i64, i64, f64, f64, f64, f64, f64, f64),
+                i32,
+            >(&*store, "quill_on_player_teleport")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        uuid_hi,
+                        uuid_lo,
+                        event.from.x,
+                        event.from.y,
+                        event.from.z,
+                        event.to.x,
+                        event.to.y,
+                        event.to.z,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_drop_item(&mut self, event: &mut PlayerDropItemEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_drop_item")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_pickup_item(&mut self, event: &mut PlayerPickupItemEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_player_pickup_item")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.remaining)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_item_consume(&mut self, event: &mut PlayerItemConsumeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_item_consume")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_game_mode_change(&mut self, event: &mut PlayerGameModeChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_player_game_mode_change")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.new_game_mode as i32)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_toggle_sneak(&mut self, event: &mut PlayerToggleSneakEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_player_toggle_sneak")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, i32::from(event.is_sneaking))) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_toggle_sprint(&mut self, event: &mut PlayerToggleSprintEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_player_toggle_sprint")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, i32::from(event.is_sprinting))) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_server_shutdown(&mut self, _event: &ServerShutdownEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(), ()>(&*store, "quill_on_server_shutdown") {
+                let _ = func.call(&mut *store, ());
+            }
+        }
+    }
+
+    fn on_world_save(&mut self, _event: &WorldSaveEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(), ()>(&*store, "quill_on_world_save") {
+                let _ = func.call(&mut *store, ());
+            }
+        }
+    }
+
+    fn on_chunk_load(&mut self, event: &ChunkLoadEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), ()>(&*store, "quill_on_chunk_load")
+            {
+                let _ = func.call(&mut *store, (event.chunk_x, event.chunk_z, i32::from(event.is_new_chunk)));
+            }
+        }
+    }
+
+    fn on_chunk_unload(&mut self, event: &mut ChunkUnloadEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_chunk_unload")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.chunk_x, event.chunk_z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_spawn(&mut self, event: &mut EntitySpawnEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_entity_spawn")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.entity_id, event.location.x, event.location.y, event.location.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_death(&mut self, event: &EntityDeathEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), ()>(&*store, "quill_on_entity_death")
+            {
+                let _ = func.call(&mut *store, (event.entity_id, event.dropped_exp));
+            }
+        }
+    }
+
+    fn on_entity_explode(&mut self, event: &mut EntityExplodeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64, f32), i32>(&*store, "quill_on_entity_explode")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.entity_id,
+                        event.location.x,
+                        event.location.y,
+                        event.location.z,
+                        event.radius,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_projectile_launch(&mut self, event: &mut ProjectileLaunchEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_projectile_launch")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.entity_id, event.shooter_entity_id.unwrap_or(-1))) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_projectile_hit(&mut self, event: &mut ProjectileHitEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_projectile_hit")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.entity_id, event.hit_entity_id.unwrap_or(-1))) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_sign_change(&mut self, event: &mut SignChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(&*store, "quill_on_sign_change")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_craft_item(&mut self, event: &mut CraftItemEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32), i32>(&*store, "quill_on_craft_item")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.result.item_id, event.result.count),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_furnace_smelt(&mut self, event: &mut FurnaceSmeltEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32, i32, i32), i32>(&*store, "quill_on_furnace_smelt")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.pos.x,
+                        event.pos.y,
+                        event.pos.z,
+                        event.source.item_id,
+                        event.result.item_id,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_redstone(&mut self, event: &BlockRedstoneEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32, i32, i32), ()>(&*store, "quill_on_block_redstone")
+            {
+                let _ = func.call(
+                    &mut *store,
+                    (
+                        event.pos.x,
+                        event.pos.y,
+                        event.pos.z,
+                        event.old_current,
+                        event.new_current,
+                    ),
+                );
+            }
+        }
+    }
+
+    fn on_block_piston_extend(&mut self, event: &mut BlockPistonExtendEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_piston_extend")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_piston_retract(&mut self, event: &mut BlockPistonRetractEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_piston_retract")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_food_level_change(&mut self, event: &mut FoodLevelChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_food_level_change")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.food_level)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_exp_change(&mut self, event: &mut PlayerExpChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_player_exp_change")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.amount)) {
+                    event.amount = res;
+                }
+            }
+        }
+    }
+
+    fn on_entity_potion_effect(&mut self, event: &mut EntityPotionEffectEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32, i32), i32>(&*store, "quill_on_entity_potion_effect")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.entity_id,
+                        event.effect_id,
+                        event.duration_ticks,
+                        event.amplifier,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_advancement_done(&mut self, event: &PlayerAdvancementDoneEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), ()>(&*store, "quill_on_player_advancement_done")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(&mut *store, (uuid_hi, uuid_lo));
+            }
+        }
+    }
+
+    fn on_player_portal(&mut self, event: &mut PlayerPortalEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_portal")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_weather_change(&mut self, event: &mut WeatherChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<i32, i32>(&*store, "quill_on_weather_change")
+            {
+                if let Ok(res) = func.call(&mut *store, i32::from(event.to_weather_state)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_thunder_change(&mut self, event: &mut ThunderChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<i32, i32>(&*store, "quill_on_thunder_change")
+            {
+                if let Ok(res) = func.call(&mut *store, i32::from(event.to_thunder_state)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_lightning_strike(&mut self, event: &mut LightningStrikeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_lightning_strike")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_burn(&mut self, event: &mut BlockBurnEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_burn")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_ignite(&mut self, event: &mut BlockIgniteEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_ignite")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_grow(&mut self, event: &mut BlockGrowEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_grow")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_spread(&mut self, event: &mut BlockSpreadEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, i32, i32, i32, i32), i32>(
+                &*store,
+                "quill_on_block_spread",
+            ) {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.from.x,
+                        event.from.y,
+                        event.from.z,
+                        event.to.x,
+                        event.to.y,
+                        event.to.z,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_harvest_block(&mut self, event: &mut PlayerHarvestBlockEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i64, i64, i32, i32, i32, i32), i32>(
+                &*store,
+                "quill_on_player_harvest_block",
+            ) {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        uuid_hi,
+                        uuid_lo,
+                        event.pos.x,
+                        event.pos.y,
+                        event.pos.z,
+                        event.block_state_id,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_change_block(&mut self, event: &mut EntityChangeBlockEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, i64, i64, i32, i32, i32), i32>(
+                &*store,
+                "quill_on_entity_change_block",
+            ) {
+                let (uuid_hi, uuid_lo) = match event.player.as_ref() {
+                    Some(player) => ((player.uuid >> 64) as i64, player.uuid as i64),
+                    None => (0, 0),
+                };
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.entity_id,
+                        uuid_hi,
+                        uuid_lo,
+                        event.pos.x,
+                        event.pos.y,
+                        event.pos.z,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_regain_health(&mut self, event: &mut EntityRegainHealthEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, f32), i32>(
+                &*store,
+                "quill_on_entity_regain_health",
+            ) {
+                if let Ok(res) = func.call(&mut *store, (event.entity_id, event.amount)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_damage(&mut self, event: &mut BlockDamageEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(&*store, "quill_on_block_damage")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_animation(&mut self, event: &mut PlayerAnimationEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_animation")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_bed_enter(&mut self, event: &mut PlayerBedEnterEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(&*store, "quill_on_player_bed_enter")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.bed.x, event.bed.y, event.bed.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_bed_leave(&mut self, event: &PlayerBedLeaveEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), ()>(&*store, "quill_on_player_bed_leave")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.bed.x, event.bed.y, event.bed.z),
+                );
+            }
+        }
+    }
+
+    fn on_player_interact_entity(&mut self, event: &mut PlayerInteractEntityEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32), i32>(&*store, "quill_on_player_interact_entity")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.target_entity_id, event.hand),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_kick(&mut self, event: &mut PlayerKickEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_kick")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_creature_spawn(&mut self, event: &mut CreatureSpawnEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_creature_spawn")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.entity_id, event.location.x, event.location.y, event.location.z),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_item_spawn(&mut self, event: &mut ItemSpawnEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32, f64, f64, f64), i32>(&*store, "quill_on_item_spawn")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.entity_id,
+                        event.item.item_id,
+                        event.item.count,
+                        event.location.x,
+                        event.location.y,
+                        event.location.z,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_target(&mut self, event: &mut EntityTargetEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_entity_target")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.entity_id, event.target_entity_id.unwrap_or(-1)),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_shoot_bow(&mut self, event: &mut EntityShootBowEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, f32), i32>(&*store, "quill_on_entity_shoot_bow")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.entity_id, event.projectile_entity_id, event.force),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_vehicle_enter(&mut self, event: &mut VehicleEnterEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_vehicle_enter")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.vehicle_entity_id, event.entered_entity_id),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_vehicle_exit(&mut self, event: &mut VehicleExitEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_vehicle_exit")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.vehicle_entity_id, event.exited_entity_id),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_vehicle_move(&mut self, event: &VehicleMoveEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64), ()>(&*store, "quill_on_vehicle_move")
+            {
+                let _ = func.call(
+                    &mut *store,
+                    (event.vehicle_entity_id, event.to.x, event.to.y, event.to.z),
+                );
+            }
+        }
+    }
+
+    fn on_enchant_item(&mut self, event: &mut EnchantItemEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32), i32>(&*store, "quill_on_enchant_item")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.item.item_id, event.exp_level_cost),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_inventory_open(&mut self, event: &mut InventoryOpenEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_inventory_open")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_portal_create(&mut self, event: &mut PortalCreateEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), i32>(&*store, "quill_on_portal_create")
+            {
+                if let Ok(res) = func.call(&mut *store, ()) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_broadcast_message(&mut self, event: &mut BroadcastMessageEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), i32>(&*store, "quill_on_broadcast_message")
+            {
+                if let Ok(res) = func.call(&mut *store, ()) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_server_list_ping(&mut self, event: &mut ServerListPingEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_server_list_ping")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.online_players as i32, event.max_players as i32),
+                ) {
+                    if res >= 0 {
+                        event.max_players = res;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_world_unload(&mut self, event: &mut WorldUnloadEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), i32>(&*store, "quill_on_world_unload")
+            {
+                if let Ok(res) = func.call(&mut *store, ()) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_server_init(&mut self, _event: &ServerInitEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), ()>(&*store, "quill_on_server_init")
+            {
+                let _ = func.call(&mut *store, ());
+            }
+        }
+    }
+
+    fn on_world_load(&mut self, _event: &WorldLoadEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), ()>(&*store, "quill_on_world_load")
+            {
+                let _ = func.call(&mut *store, ());
+            }
+        }
+    }
+
+    fn on_block_explode(&mut self, event: &mut BlockExplodeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_explode")
+            {
+                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_block_from_to(&mut self, event: &mut BlockFromToEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32, i32, i32, i32), i32>(&*store, "quill_on_block_from_to")
+            {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.from.x,
+                        event.from.y,
+                        event.from.z,
+                        event.to.x,
+                        event.to.y,
+                        event.to.z,
+                    ),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_damage_by_entity(&mut self, event: &mut EntityDamageByEntityEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, f32), i32>(
+                &*store,
+                "quill_on_entity_damage_by_entity",
+            ) {
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (event.target_entity_id, event.damager_entity_id, event.damage),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_entity_damage_by_block(&mut self, event: &mut EntityDamageByBlockEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, f32), i32>(
+                &*store,
+                "quill_on_entity_damage_by_block",
+            ) {
+                if let Ok(res) =
+                    func.call(&mut *store, (event.target_entity_id, event.damage))
+                {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_inventory_close(&mut self, event: &InventoryCloseEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), ()>(&*store, "quill_on_inventory_close")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id));
+            }
+        }
+    }
+
+    fn on_inventory_drag(&mut self, event: &mut InventoryDragEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_inventory_drag")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_item_held(&mut self, event: &mut PlayerItemHeldEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32), i32>(&*store, "quill_on_player_item_held")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.previous_slot, event.new_slot),
+                ) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_swap_hand_items(&mut self, event: &mut PlayerSwapHandItemsEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_player_swap_hand_items")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_player_toggle_flight(&mut self, event: &mut PlayerToggleFlightEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32), i32>(&*store, "quill_on_player_toggle_flight")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                if let Ok(res) =
+                    func.call(&mut *store, (uuid_hi, uuid_lo, event.is_flying as i32))
+                {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_prepare_item_craft(&mut self, event: &PrepareItemCraftEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64), ()>(&*store, "quill_on_prepare_item_craft")
+            {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(&mut *store, (uuid_hi, uuid_lo));
+            }
+        }
+    }
+
+    fn on_server_command(&mut self, event: &mut ServerCommandEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), i32>(&*store, "quill_on_server_command")
+            {
+                if let Ok(res) = func.call(&mut *store, ()) {
+                    if res != 0 {
+                        event.cancelled = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_scheduled_task(&mut self, callback: &str) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(), ()>(&*store, callback) {
+                let _ = func.call(&mut *store, ());
+            }
+        }
+    }
+
+    fn on_chunk_generate(
+        &mut self,
+        _world_name: &str,
+        chunk_x: i32,
+        chunk_z: i32,
+        _buffer: &mut quill_api::world::ChunkBuffer,
+    ) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32), ()>(&*store, "quill_on_chunk_generate")
+            {
+                let _ = func.call(&mut *store, (chunk_x, chunk_z));
+            }
+        }
+    }
+
+    fn on_mob_ai_tick(
+        &mut self,
+        entity_id: i32,
+        _kind: &str,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> Option<[f64; 3]> {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_mob_ai_tick")
+            {
+                if let Ok(res) = func.call(&mut *store, (entity_id, x, y, z))
+                    && res != 0
+                    && let Ok(ctx) = crate::manager::active_event_context().lock()
+                {
+                    if let (Some(tx), Some(ty), Some(tz)) = (
+                        ctx.get_f64("ai_target_x"),
+                        ctx.get_f64("ai_target_y"),
+                        ctx.get_f64("ai_target_z"),
+                    ) {
+                        return Some([tx, ty, tz]);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn on_custom_block_tick(&mut self, _name: &str, _world: &str, pos: [i32; 3]) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, i32), ()>(
+                &*store,
+                "quill_on_custom_block_tick",
+            ) {
+                let _ = func.call(&mut *store, (pos[0], pos[1], pos[2]));
+            }
+        }
+    }
+
+    fn on_custom_entity_tick(
+        &mut self,
+        entity_id: i32,
+        _name: &str,
+        pos: [f64; 3],
+        health: f32,
+    ) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, f64, f64, f64, f32), ()>(
+                &*store,
+                "quill_on_custom_entity_tick",
+            ) {
+                let _ = func.call(&mut *store, (entity_id, pos[0], pos[1], pos[2], health));
+            }
+        }
+    }
+
+    fn on_block_fade(&mut self, event: &mut BlockFadeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_fade")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
+            {
+                event.cancelled = true;
+            }
+        }
+    }
+
+    fn on_block_form(&mut self, event: &mut BlockFormEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_form")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
+            {
+                event.cancelled = true;
+            }
+        }
+    }
+
+    fn on_time_skip(&mut self, event: &mut TimeSkipEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64,), i32>(&*store, "quill_on_time_skip")
+                && let Ok(res) = func.call(&mut *store, (event.skip_amount,))
+                && res != 0
+            {
+                event.cancelled = true;
+            }
+        }
+    }
+
+    fn on_player_level_change(&mut self, event: &PlayerLevelChangeEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i64, i64, i32, i32), ()>(
+                &*store,
+                "quill_on_player_level_change",
+            ) {
+                let uuid_hi = (event.player.uuid >> 64) as i64;
+                let uuid_lo = event.player.uuid as i64;
+                let _ = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, event.old_level, event.new_level),
+                );
+            }
+        }
+    }
+
+    fn on_item_despawn(&mut self, event: &mut ItemDespawnEvent) {
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self.instance.get_typed_func::<(i32, f64, f64, f64), i32>(
+                &*store,
+                "quill_on_item_despawn",
+            ) && let Ok(res) = func.call(
+                &mut *store,
+                (
+                    event.entity_id,
+                    event.location.x,
+                    event.location.y,
+                    event.location.z,
+                ),
+            ) && res != 0
+            {
+                event.cancelled = true;
+            }
+        }
+    }
+
+    fn on_raw_event(&mut self, name: &str, payload: &str) {
+        if let Ok(mut d) = self.data.lock() {
+            d.active_event_name = name.to_string();
+            d.active_event_payload = payload.to_string();
+        }
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), ()>(&*store, "quill_on_event")
+            {
+                let _ = func.call(&mut *store, ());
+            }
+        }
+    }
+
+    fn on_service_call(&mut self, service: &str, payload: &str) {
+        if let Ok(mut d) = self.data.lock() {
+            d.active_event_name = service.to_string();
+            d.active_event_payload = payload.to_string();
+        }
+        if let Ok(mut store) = self.store.lock() {
+            let _ = store.set_fuel(WASM_CALL_FUEL);
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), ()>(&*store, "quill_on_service_call")
+            {
+                let _ = func.call(&mut *store, ());
             }
         }
     }
@@ -2816,6 +7178,7 @@ mod tests {
             depends: Vec::new(),
             soft_depends: Vec::new(),
             commands: Vec::new(),
+            command_args: Default::default(),
         };
 
         let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)
@@ -2832,6 +7195,7 @@ mod tests {
         let mut event_allow = BlockBreakEvent {
             player: player.clone(),
             pos: BlockPos::new(50, 64, 50),
+            block_state_id: 1,
             cancelled: false,
         };
         instance.on_block_break(&mut event_allow);
@@ -2841,6 +7205,7 @@ mod tests {
         let mut event_cancel = BlockBreakEvent {
             player,
             pos: BlockPos::new(100, 64, 50),
+            block_state_id: 1,
             cancelled: false,
         };
         instance.on_block_break(&mut event_cancel);
@@ -2885,6 +7250,7 @@ mod tests {
             depends: Vec::new(),
             soft_depends: Vec::new(),
             commands: Vec::new(),
+            command_args: Default::default(),
         };
 
         let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)
@@ -2918,6 +7284,7 @@ mod tests {
         let mut pkt_normal = PacketSendEvent {
             player_uuid: 12345,
             packet_id: 10,
+            data: Vec::new(),
             cancelled: false,
         };
         instance.on_packet_send(&mut pkt_normal);
@@ -2926,6 +7293,7 @@ mod tests {
         let mut pkt_blocked = PacketSendEvent {
             player_uuid: 12345,
             packet_id: 42,
+            data: Vec::new(),
             cancelled: false,
         };
         instance.on_packet_send(&mut pkt_blocked);
@@ -2981,6 +7349,7 @@ mod tests {
             depends: Vec::new(),
             soft_depends: Vec::new(),
             commands: Vec::new(),
+            command_args: Default::default(),
         };
 
         let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)
@@ -3052,6 +7421,7 @@ mod tests {
             depends: Vec::new(),
             soft_depends: Vec::new(),
             commands: Vec::new(),
+            command_args: Default::default(),
         };
 
         let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)
@@ -3163,6 +7533,7 @@ mod tests {
             depends: Vec::new(),
             soft_depends: Vec::new(),
             commands: Vec::new(),
+            command_args: Default::default(),
         };
 
         let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)
@@ -3316,6 +7687,7 @@ mod tests {
             depends: Vec::new(),
             soft_depends: Vec::new(),
             commands: Vec::new(),
+            command_args: Default::default(),
         };
 
         let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)

@@ -1846,31 +1846,36 @@ impl Behaviours {
         ticks: &mut Ticks,
         fluids: bool,
     ) -> bool {
+        let tick = if fluids {
+            ticks.fluids.next_tick()
+        } else {
+            ticks.blocks.next_tick()
+        };
+        let Ok(Some(tick)) = tick else {
+            return false;
+        };
+        self.scheduled_run_tick(level, ticks, fluids, tick);
+        true
+    }
+    pub fn scheduled_run_tick<L: LevelAccess + ?Sized>(
+        &self,
+        level: &mut L,
+        ticks: &mut Ticks,
+        fluids: bool,
+        tick: horizon_core::ticks::ScheduledTick,
+    ) {
+        let mut sim = self.sim(level, ticks);
+        let state = sim.state(tick.pos);
+        horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
+        horizon_threads::work::set_block(self.block(state).0);
         if fluids {
-            let Ok(Some(tick)) = ticks.fluids.next_tick() else {
-                return false;
-            };
-            let mut sim = self.sim(level, ticks);
-            let state = sim.state(tick.pos);
-            horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
-            horizon_threads::work::set_block(self.block(state).0);
             let fluid = self.fluid(state).kind();
             if TickTypeId(fluid.index() as u32) == tick.kind {
                 sim.fluid_tick(tick.pos);
             }
-        } else {
-            let Ok(Some(tick)) = ticks.blocks.next_tick() else {
-                return false;
-            };
-            let mut sim = self.sim(level, ticks);
-            let state = sim.state(tick.pos);
-            horizon_threads::work::set_chunk(tick.pos.x >> 4, tick.pos.z >> 4);
-            horizon_threads::work::set_block(self.block(state).0);
-            if u32::from(self.block(state).0) == tick.kind.0 {
-                sim.tick_due_block(state, tick.pos);
-            }
+        } else if u32::from(self.block(state).0) == tick.kind.0 {
+            sim.tick_due_block(state, tick.pos);
         }
-        true
     }
     /// End a `scheduled_begin` phase.
     pub fn scheduled_finish(&self, ticks: &mut Ticks, fluids: bool) {
