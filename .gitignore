@@ -52,3 +52,6 @@ crates/**/plugins/
 
 # Local website files
 /site/
+
+# Temporary video test output
+/crates/.vtest/
