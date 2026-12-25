@@ -251,6 +251,15 @@ fn death_protection_of<'m>(
         .map(std::borrow::Cow::Borrowed)
 }
 
+/// Where an entity event's entity stands and its size, and, for the event
+/// this window's own player fires after the server half used a stack up, the
+/// protector copy the activation animation shows.
+#[derive(Clone)]
+pub(super) struct Body {
+    pub bounds: TrackingBody,
+    protector: Option<ItemStack>,
+}
+
 #[cfg(test)]
 mod death_protection_tests {
     use super::death_protection_of;
@@ -399,13 +408,4 @@ mod death_protection_tests {
             "a removed component is no protection"
         );
     }
-}
-
-/// Where an entity event's entity stands and its size, and, for the event
-/// this window's own player fires after the server half used a stack up, the
-/// protector copy the activation animation shows.
-#[derive(Clone)]
-pub(super) struct Body {
-    pub bounds: TrackingBody,
-    protector: Option<ItemStack>,
 }

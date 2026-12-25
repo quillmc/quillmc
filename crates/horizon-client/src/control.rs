@@ -466,247 +466,6 @@ fn serve(stream: Stream, sender: &mpsc::Sender<Request>) {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    #[cfg(unix)]
-    #[test]
-    fn the_fallback_socket_folder_must_be_private() {
-        use std::os::unix::fs::PermissionsExt;
-        let base = std::env::temp_dir().join(format!("horizon-control-dir-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        // Made 0700 when missing, and then fine to reach.
-        let made = base.join("made");
-        super::check_private(&made, true).unwrap();
-        let mode = std::fs::metadata(&made).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-        super::check_private(&made, false).unwrap();
-        // One another user could enter or write: refused, made or not.
-        let open = base.join("open");
-        std::fs::create_dir(&open).unwrap();
-        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(super::check_private(&open, true).is_err());
-        assert!(super::check_private(&open, false).is_err());
-        // A link to a private folder, or a file: refused.
-        std::os::unix::fs::symlink(&made, base.join("link")).unwrap();
-        assert!(super::check_private(&base.join("link"), false).is_err());
-        std::fs::write(base.join("file"), b"").unwrap();
-        assert!(super::check_private(&base.join("file"), true).is_err());
-        // Missing and not to be made: an error, not a folder made by whoever connects.
-        assert!(super::check_private(&base.join("missing"), false).is_err());
-        assert!(!base.join("missing").exists());
-        let _ = std::fs::remove_dir_all(&base);
-    }
-
-    use super::*;
-    use std::time::Duration;
-
-    /// The check agrees with the system at every length around its limit.
-    #[cfg(unix)]
-    #[test]
-    fn check_path_says_what_bind_does() {
-        let dir = std::env::temp_dir().join(format!("hz-sock-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (mut fits, mut too_long) = (false, false);
-        for len in 1..=150 {
-            let path = dir.join("x".repeat(len));
-            let bound = UnixListener::bind(&path).is_ok();
-            assert_eq!(check_path(&path).is_ok(), bound, "{}", path.display());
-            let _ = std::fs::remove_file(&path);
-            fits |= bound;
-            too_long |= !bound;
-        }
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(fits && too_long, "the lengths tried must cross the limit");
-    }
-
-    /// A `.json` endpoint is a file and TCP: the socket limit is not its limit.
-    #[test]
-    fn long_tcp_endpoint_opens() {
-        let dir = std::env::temp_dir().join(format!("hz-long-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join(format!("{}.json", "x".repeat(150)));
-        let server = Server::start(&path);
-        assert!(server.is_ok(), "{:?}", server.err());
-        drop(server);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn tcp_endpoint_round_trip() {
-        let path =
-            std::env::temp_dir().join(format!("horizon-ctl-test-{}.json", std::process::id()));
-        let server = Server::start(&path).unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert!(text.contains("\"tcp\""));
-        let mut client = connect(&path).unwrap();
-        writeln!(client, "status").unwrap();
-        let request = loop {
-            if let Some(r) = server.try_recv() {
-                break r;
-            }
-            thread::sleep(std::time::Duration::from_millis(5));
-        };
-        assert_eq!(request.line, "status");
-        request.reply.send(r#"{"ok":true}"#.into()).unwrap();
-        let mut reply = String::new();
-        BufReader::new(client).read_line(&mut reply).unwrap();
-        assert_eq!(reply.trim(), r#"{"ok":true}"#);
-        drop(server);
-        assert!(!path.exists());
-    }
-
-    /// A request past the limit is answered with an error and never reaches the game.
-    #[test]
-    fn a_request_longer_than_the_limit_is_refused() {
-        let path =
-            std::env::temp_dir().join(format!("horizon-ctl-long-{}.json", std::process::id()));
-        let server = Server::start(&path).unwrap();
-        let client = connect(&path).unwrap();
-        let mut writing = client.try_clone().unwrap();
-        // The server stops reading at the limit and closes: the rest may not be taken.
-        let writer = thread::spawn(move || {
-            let chunk = vec![b'x'; 1 << 20];
-            for _ in 0..=(MAX_LINE >> 20) {
-                if writing.write_all(&chunk).is_err() {
-                    return;
-                }
-            }
-            let _ = writing.write_all(b"\n");
-        });
-        let mut reply = String::new();
-        BufReader::new(client).read_line(&mut reply).unwrap();
-        assert!(reply.contains("longer than"), "{reply}");
-        let _ = writer.join();
-        assert!(
-            server.try_recv().is_none(),
-            "the game was handed the request"
-        );
-        drop(server);
-    }
-
-    #[test]
-    fn tcp_refuses_a_wrong_token() {
-        let path =
-            std::env::temp_dir().join(format!("horizon-ctl-bad-{}.json", std::process::id()));
-        let _server = Server::start(&path).unwrap();
-        let (port, _) = read_endpoint(&path).unwrap();
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-        writeln!(stream, "auth nope").unwrap();
-        let mut reply = String::new();
-        BufReader::new(stream).read_line(&mut reply).unwrap();
-        assert!(reply.contains("error"));
-    }
-
-    #[test]
-    fn tokens_differ() {
-        assert_ne!(random_token(), random_token());
-        assert_eq!(random_token().len(), 32);
-        assert!(same_token("abc", "abc") && !same_token("abc", "abd") && !same_token("a", "ab"));
-    }
-
-    #[test]
-    fn the_series_cover_every_frame_the_summary_counts() {
-        let mut stats = FrameStats::default();
-        for ms in [4.0, 5.0, 6.0] {
-            stats.record(ms);
-            stats.record_cpu(ms / 2.0);
-        }
-        let mut summary = stats.summary();
-        assert!(summary.get("frame_ms").is_none());
-        stats.add_series(&mut summary);
-        assert_eq!(summary["frame_ms"], serde_json::json!([4.0, 5.0, 6.0]));
-        assert_eq!(summary["cpu_ms"], serde_json::json!([2.0, 2.5, 3.0]));
-        assert_eq!(summary["gpu_ms"], serde_json::json!([]));
-        assert_eq!(summary["frames"], 3);
-    }
-
-    #[test]
-    fn frame_summary_reports_block_entity_cache_work() {
-        let mut stats = FrameStats::default();
-        stats.record(10.0);
-        stats.record_cpu(5.0);
-        stats.record_block_entities(StaticCacheFrameStats {
-            snapshot_rebuilds: 2,
-            snapshot_bytes_built: 128,
-            static_bytes_uploaded: 96,
-            static_entities_drawn: 4,
-            dynamic_entities_drawn: 3,
-            ..Default::default()
-        });
-
-        let summary = stats.summary();
-        assert_eq!(summary["static_snapshot_rebuilds"], 2);
-        assert_eq!(summary["static_snapshot_bytes_built"], 128);
-        assert_eq!(summary["static_bytes_uploaded"], 96);
-        assert_eq!(summary["static_entities_drawn"], 4);
-        assert_eq!(summary["dynamic_entities_drawn"], 3);
-        assert_eq!(summary["static_entities_drawn_avg_per_frame"], 4.0);
-        assert_eq!(summary["dynamic_entities_drawn_avg_per_frame"], 3.0);
-    }
-
-    fn counts(allocs: u64, bytes: u64, frees: u64, freed: u64) -> Counts {
-        Counts {
-            allocs,
-            bytes,
-            frees,
-            freed,
-        }
-    }
-
-    #[test]
-    fn allocations_are_summarized_per_frame_and_per_second() {
-        let mut stats = FrameStats::default();
-        let start = Instant::now();
-        for (i, a) in [100u64, 200, 300, 400, 1000].into_iter().enumerate() {
-            // Window: 10 blocks kept; process: twice the blocks, 1 MiB per 100, 20 blocks and 1 MiB kept.
-            let window = counts(a, a * 1024, a - 10, 0);
-            let all = counts(
-                2 * a,
-                (2 * a / 100) << 20,
-                2 * a - 20,
-                ((2 * a / 100) - 1) << 20,
-            );
-            stats.record_allocs(window, all, start + Duration::from_millis(100 * i as u64));
-        }
-        let alloc = stats.alloc_summary();
-        let window = &alloc["window_thread"];
-        assert_eq!(window["allocs_per_frame"]["avg"], 400.0);
-        assert_eq!(window["allocs_per_frame"]["p50"], 300.0);
-        assert_eq!(window["allocs_per_frame"]["p95"], 1000.0);
-        assert_eq!(window["allocs_per_frame"]["max"], 1000.0);
-        assert_eq!(window["kib_per_frame"]["p50"], 300.0);
-        assert_eq!(window["frees_per_frame_avg"], 390.0);
-        // The first frame only starts the clock: the rates cover the four after it, 0.4 s.
-        let process = &alloc["process"];
-        assert_eq!(process["allocs_per_s"], 9500.0);
-        assert_eq!(process["frees_per_s"], 9300.0);
-        assert_eq!(process["mib_per_s"], 95.0);
-        assert_eq!(process["net_mib"], 4.0);
-        assert_eq!(stats.alloc_counts(), [100, 200, 300, 400, 1000]);
-    }
-
-    #[test]
-    fn one_frame_has_counts_but_no_rate() {
-        let mut stats = FrameStats::default();
-        stats.record_allocs(counts(5, 64, 5, 64), counts(9, 99, 9, 99), Instant::now());
-        let alloc = stats.alloc_summary();
-        assert_eq!(alloc["window_thread"]["allocs_per_frame"]["max"], 5.0);
-        assert!(alloc["process"]["allocs_per_s"].is_null());
-        assert!(FrameStats::default().alloc_summary().is_null());
-    }
-
-    #[test]
-    fn the_summary_has_alloc_only_when_the_game_counts() {
-        let mut stats = FrameStats::default();
-        stats.record(10.0);
-        stats.record_allocs(counts(5, 64, 5, 64), Counts::default(), Instant::now());
-        assert_eq!(stats.summary()["alloc"].is_null(), !ON);
-        stats.reset();
-        assert!(stats.alloc_counts().is_empty() && stats.alloc_summary().is_null());
-    }
-}
-
 /// Frame durations since the last reset, summarized like the Java recorder,
 /// with the CPU part of each frame and GPU times from timestamp queries.
 #[derive(Default)]
@@ -945,5 +704,246 @@ impl FrameStats {
             "dynamic_entities_drawn_avg_per_frame": self.dynamic_entities_drawn as f64 / n as f64,
             "alloc": if ON { self.alloc_summary() } else { serde_json::Value::Null },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn the_fallback_socket_folder_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("horizon-control-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        // Made 0700 when missing, and then fine to reach.
+        let made = base.join("made");
+        super::check_private(&made, true).unwrap();
+        let mode = std::fs::metadata(&made).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        super::check_private(&made, false).unwrap();
+        // One another user could enter or write: refused, made or not.
+        let open = base.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(super::check_private(&open, true).is_err());
+        assert!(super::check_private(&open, false).is_err());
+        // A link to a private folder, or a file: refused.
+        std::os::unix::fs::symlink(&made, base.join("link")).unwrap();
+        assert!(super::check_private(&base.join("link"), false).is_err());
+        std::fs::write(base.join("file"), b"").unwrap();
+        assert!(super::check_private(&base.join("file"), true).is_err());
+        // Missing and not to be made: an error, not a folder made by whoever connects.
+        assert!(super::check_private(&base.join("missing"), false).is_err());
+        assert!(!base.join("missing").exists());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    use super::*;
+    use std::time::Duration;
+
+    /// The check agrees with the system at every length around its limit.
+    #[cfg(unix)]
+    #[test]
+    fn check_path_says_what_bind_does() {
+        let dir = std::env::temp_dir().join(format!("hz-sock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (mut fits, mut too_long) = (false, false);
+        for len in 1..=150 {
+            let path = dir.join("x".repeat(len));
+            let bound = UnixListener::bind(&path).is_ok();
+            assert_eq!(check_path(&path).is_ok(), bound, "{}", path.display());
+            let _ = std::fs::remove_file(&path);
+            fits |= bound;
+            too_long |= !bound;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(fits && too_long, "the lengths tried must cross the limit");
+    }
+
+    /// A `.json` endpoint is a file and TCP: the socket limit is not its limit.
+    #[test]
+    fn long_tcp_endpoint_opens() {
+        let dir = std::env::temp_dir().join(format!("hz-long-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("{}.json", "x".repeat(150)));
+        let server = Server::start(&path);
+        assert!(server.is_ok(), "{:?}", server.err());
+        drop(server);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tcp_endpoint_round_trip() {
+        let path =
+            std::env::temp_dir().join(format!("horizon-ctl-test-{}.json", std::process::id()));
+        let server = Server::start(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"tcp\""));
+        let mut client = connect(&path).unwrap();
+        writeln!(client, "status").unwrap();
+        let request = loop {
+            if let Some(r) = server.try_recv() {
+                break r;
+            }
+            thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(request.line, "status");
+        request.reply.send(r#"{"ok":true}"#.into()).unwrap();
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(reply.trim(), r#"{"ok":true}"#);
+        drop(server);
+        assert!(!path.exists());
+    }
+
+    /// A request past the limit is answered with an error and never reaches the game.
+    #[test]
+    fn a_request_longer_than_the_limit_is_refused() {
+        let path =
+            std::env::temp_dir().join(format!("horizon-ctl-long-{}.json", std::process::id()));
+        let server = Server::start(&path).unwrap();
+        let client = connect(&path).unwrap();
+        let mut writing = client.try_clone().unwrap();
+        // The server stops reading at the limit and closes: the rest may not be taken.
+        let writer = thread::spawn(move || {
+            let chunk = vec![b'x'; 1 << 20];
+            for _ in 0..=(MAX_LINE >> 20) {
+                if writing.write_all(&chunk).is_err() {
+                    return;
+                }
+            }
+            let _ = writing.write_all(b"\n");
+        });
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert!(reply.contains("longer than"), "{reply}");
+        let _ = writer.join();
+        assert!(
+            server.try_recv().is_none(),
+            "the game was handed the request"
+        );
+        drop(server);
+    }
+
+    #[test]
+    fn tcp_refuses_a_wrong_token() {
+        let path =
+            std::env::temp_dir().join(format!("horizon-ctl-bad-{}.json", std::process::id()));
+        let _server = Server::start(&path).unwrap();
+        let (port, _) = read_endpoint(&path).unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        writeln!(stream, "auth nope").unwrap();
+        let mut reply = String::new();
+        BufReader::new(stream).read_line(&mut reply).unwrap();
+        assert!(reply.contains("error"));
+    }
+
+    #[test]
+    fn tokens_differ() {
+        assert_ne!(random_token(), random_token());
+        assert_eq!(random_token().len(), 32);
+        assert!(same_token("abc", "abc") && !same_token("abc", "abd") && !same_token("a", "ab"));
+    }
+
+    #[test]
+    fn the_series_cover_every_frame_the_summary_counts() {
+        let mut stats = FrameStats::default();
+        for ms in [4.0, 5.0, 6.0] {
+            stats.record(ms);
+            stats.record_cpu(ms / 2.0);
+        }
+        let mut summary = stats.summary();
+        assert!(summary.get("frame_ms").is_none());
+        stats.add_series(&mut summary);
+        assert_eq!(summary["frame_ms"], serde_json::json!([4.0, 5.0, 6.0]));
+        assert_eq!(summary["cpu_ms"], serde_json::json!([2.0, 2.5, 3.0]));
+        assert_eq!(summary["gpu_ms"], serde_json::json!([]));
+        assert_eq!(summary["frames"], 3);
+    }
+
+    #[test]
+    fn frame_summary_reports_block_entity_cache_work() {
+        let mut stats = FrameStats::default();
+        stats.record(10.0);
+        stats.record_cpu(5.0);
+        stats.record_block_entities(StaticCacheFrameStats {
+            snapshot_rebuilds: 2,
+            snapshot_bytes_built: 128,
+            static_bytes_uploaded: 96,
+            static_entities_drawn: 4,
+            dynamic_entities_drawn: 3,
+            ..Default::default()
+        });
+
+        let summary = stats.summary();
+        assert_eq!(summary["static_snapshot_rebuilds"], 2);
+        assert_eq!(summary["static_snapshot_bytes_built"], 128);
+        assert_eq!(summary["static_bytes_uploaded"], 96);
+        assert_eq!(summary["static_entities_drawn"], 4);
+        assert_eq!(summary["dynamic_entities_drawn"], 3);
+        assert_eq!(summary["static_entities_drawn_avg_per_frame"], 4.0);
+        assert_eq!(summary["dynamic_entities_drawn_avg_per_frame"], 3.0);
+    }
+
+    fn counts(allocs: u64, bytes: u64, frees: u64, freed: u64) -> Counts {
+        Counts {
+            allocs,
+            bytes,
+            frees,
+            freed,
+        }
+    }
+
+    #[test]
+    fn allocations_are_summarized_per_frame_and_per_second() {
+        let mut stats = FrameStats::default();
+        let start = Instant::now();
+        for (i, a) in [100u64, 200, 300, 400, 1000].into_iter().enumerate() {
+            // Window: 10 blocks kept; process: twice the blocks, 1 MiB per 100, 20 blocks and 1 MiB kept.
+            let window = counts(a, a * 1024, a - 10, 0);
+            let all = counts(
+                2 * a,
+                (2 * a / 100) << 20,
+                2 * a - 20,
+                ((2 * a / 100) - 1) << 20,
+            );
+            stats.record_allocs(window, all, start + Duration::from_millis(100 * i as u64));
+        }
+        let alloc = stats.alloc_summary();
+        let window = &alloc["window_thread"];
+        assert_eq!(window["allocs_per_frame"]["avg"], 400.0);
+        assert_eq!(window["allocs_per_frame"]["p50"], 300.0);
+        assert_eq!(window["allocs_per_frame"]["p95"], 1000.0);
+        assert_eq!(window["allocs_per_frame"]["max"], 1000.0);
+        assert_eq!(window["kib_per_frame"]["p50"], 300.0);
+        assert_eq!(window["frees_per_frame_avg"], 390.0);
+        // The first frame only starts the clock: the rates cover the four after it, 0.4 s.
+        let process = &alloc["process"];
+        assert_eq!(process["allocs_per_s"], 9500.0);
+        assert_eq!(process["frees_per_s"], 9300.0);
+        assert_eq!(process["mib_per_s"], 95.0);
+        assert_eq!(process["net_mib"], 4.0);
+        assert_eq!(stats.alloc_counts(), [100, 200, 300, 400, 1000]);
+    }
+
+    #[test]
+    fn one_frame_has_counts_but_no_rate() {
+        let mut stats = FrameStats::default();
+        stats.record_allocs(counts(5, 64, 5, 64), counts(9, 99, 9, 99), Instant::now());
+        let alloc = stats.alloc_summary();
+        assert_eq!(alloc["window_thread"]["allocs_per_frame"]["max"], 5.0);
+        assert!(alloc["process"]["allocs_per_s"].is_null());
+        assert!(FrameStats::default().alloc_summary().is_null());
+    }
+
+    #[test]
+    fn the_summary_has_alloc_only_when_the_game_counts() {
+        let mut stats = FrameStats::default();
+        stats.record(10.0);
+        stats.record_allocs(counts(5, 64, 5, 64), Counts::default(), Instant::now());
+        assert_eq!(stats.summary()["alloc"].is_null(), !ON);
+        stats.reset();
+        assert!(stats.alloc_counts().is_empty() && stats.alloc_summary().is_null());
     }
 }
