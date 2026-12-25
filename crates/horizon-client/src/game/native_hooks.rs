@@ -905,6 +905,18 @@ pub(super) use screen_observer::ObservedScreen;
 /// yet.
 pub(super) use horizon_world::level::flags;
 
+fn raw_json<T: serde::Serialize + ?Sized>(value: &T) -> serde_json::Value {
+    serde_json::to_value(value).unwrap_or(serde_json::Value::Null)
+}
+
+fn emit_raw_event(name: &str, entries: &[(&str, serde_json::Value)]) {
+    let mut map = serde_json::Map::new();
+    for (key, value) in entries {
+        map.insert((*key).to_string(), value.clone());
+    }
+    quill_runtime::on_raw_event(name, serde_json::Value::Object(map));
+}
+
 /// The hook points' API version. The launcher reads this line from the
 /// source it builds; keep its form.
 pub(crate) const NATIVE_HOOKS_API: u32 = 645;
@@ -931,15 +943,15 @@ impl GameLevel<'_> {
         if !*cancel && quill_runtime::on_structure_grow(pos, to) {
             *cancel = true;
         }
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "StructureGrow",
-            serde_json::json!({
-                "dimension": dimension,
-                "pos": pos,
-                "from": from,
-                "to": to,
-                "cancelled": *cancel,
-            }),
+            &[
+                ("dimension", raw_json(dimension)),
+                ("pos", raw_json(&pos)),
+                ("from", raw_json(&from)),
+                ("to", raw_json(&to)),
+                ("cancelled", raw_json(&*cancel)),
+            ],
         );
     }
     /// `EntityBlock.newBlockEntity` with the actual placed state. The first
@@ -3324,7 +3336,7 @@ impl Game<'_> {
     /// its block changes. API 17.
     pub(super) fn native_block_entity_tick(&mut self, pos: [i32; 3], entity: &mut ModBlockEntity) {
         mod_api::dispatch_block_entity_tick(self, mod_api::mods(), pos, entity);
-        quill_runtime::on_raw_event("BlockEntityTick", serde_json::json!({ "pos": pos }));
+        emit_raw_event("BlockEntityTick", &[("pos", raw_json(&pos))]);
     }
     /// A consumable's effect of a mod's own kind: the item's `on_consume_effects`
     /// entry is of a type in a namespace of its own, and the loader kept it
@@ -3351,7 +3363,7 @@ impl Game<'_> {
         tag: &mut Option<Compound>,
     ) {
         mod_api::dispatch_block_entity_update_tag(mod_api::mods(), pos, entity, tag);
-        quill_runtime::on_raw_event("BlockEntityUpdateTag", serde_json::json!({ "pos": pos }));
+        emit_raw_event("BlockEntityUpdateTag", &[("pos", raw_json(&pos))]);
     }
     /// May `stack` go into slot `slot` of the mod block entity at `pos`
     /// (`entity`, read only), put in through `face` (none when no face is
@@ -4696,13 +4708,13 @@ impl Game<'_> {
     pub(super) fn native_resource_pack_status(&mut self, player: u128, name: &str, status: i32) {
         mod_api::dispatch_resource_pack_status(self, mod_api::mods(), player, name, status);
         quill_runtime::on_player_resource_pack_status(player, name, status);
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "PlayerResourcePackStatus",
-            serde_json::json!({
-                "player": player.to_string(),
-                "name": name,
-                "status": status,
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("name", raw_json(name)),
+                ("status", raw_json(&status)),
+            ],
         );
     }
     /// A server player places a hanging entity: an item frame
@@ -5007,15 +5019,15 @@ impl Game<'_> {
             criterion,
             granted,
         );
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "PlayerAdvancementProgress",
-            serde_json::json!({
-                "player": player.to_string(),
-                "name": name,
-                "advancement": advancement,
-                "criterion": criterion,
-                "granted": granted,
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("name", raw_json(name)),
+                ("advancement", raw_json(&advancement)),
+                ("criterion", raw_json(&criterion)),
+                ("granted", raw_json(&granted)),
+            ],
         );
     }
     /// A statistic is about to be awarded to a server player, before its count
@@ -5868,14 +5880,14 @@ impl Game<'_> {
     ) {
         mod_api::dispatch_entity_teleport(self, mod_api::mods(), dimension, entity, from, to);
         quill_runtime::on_entity_teleport(entity as i32, from, to);
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "EntityTeleport",
-            serde_json::json!({
-                "dimension": dimension,
-                "entity": entity,
-                "from": from,
-                "to": to,
-            }),
+            &[
+                ("dimension", raw_json(dimension)),
+                ("entity", raw_json(&entity)),
+                ("from", raw_json(&from)),
+                ("to", raw_json(&to)),
+            ],
         );
     }
 
@@ -8764,13 +8776,13 @@ impl Game<'_> {
         directory: &std::path::Path,
     ) {
         mod_api::dispatch_player_save_to_file(self, mod_api::mods(), player, name, directory);
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "PlayerSaveToFile",
-            serde_json::json!({
-                "player": player.to_string(),
-                "name": name,
-                "directory": directory.to_string_lossy(),
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("name", raw_json(name)),
+                ("directory", raw_json(&directory.to_string_lossy())),
+            ],
         );
     }
     /// A player was loaded from the world's save (NeoForge's
@@ -8788,13 +8800,13 @@ impl Game<'_> {
         directory: &std::path::Path,
     ) {
         mod_api::dispatch_player_load_from_file(self, mod_api::mods(), player, name, directory);
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "PlayerLoadFromFile",
-            serde_json::json!({
-                "player": player.to_string(),
-                "name": name,
-                "directory": directory.to_string_lossy(),
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("name", raw_json(name)),
+                ("directory", raw_json(&directory.to_string_lossy())),
+            ],
         );
     }
     /// A player's data was copied to their new player (NeoForge's
@@ -8806,13 +8818,13 @@ impl Game<'_> {
     /// cancellable.
     pub(super) fn native_player_clone(&mut self, player: u128, name: &str, was_death: bool) {
         mod_api::dispatch_player_clone(self, mod_api::mods(), player, name, was_death);
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "PlayerClone",
-            serde_json::json!({
-                "player": player.to_string(),
-                "name": name,
-                "was_death": was_death,
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("name", raw_json(name)),
+                ("was_death", raw_json(&was_death)),
+            ],
         );
     }
     /// The number of players with the mod container at `pos` of `dimension`
@@ -9348,15 +9360,15 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_item_damaged(self, mod_api::mods(), player, name, item, amount, cancel);
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "ItemDamaged",
-            serde_json::json!({
-                "player": player.to_string(),
-                "name": name,
-                "item": item,
-                "amount": *amount,
-                "cancelled": *cancel,
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("name", raw_json(name)),
+                ("item", raw_json(item)),
+                ("amount", raw_json(&*amount)),
+                ("cancelled", raw_json(&*cancel)),
+            ],
         );
     }
     /// `player` threw `count` of `item` (`Player.drop`: the drop key, a
@@ -9407,14 +9419,17 @@ impl Game<'_> {
             self.pack.item_renderer.item_id(&stack.item),
             stack.count as i32,
         );
-        quill_runtime::on_raw_event(
+        emit_raw_event(
             "RecipeCrafted",
-            serde_json::json!({
-                "player": player.to_string(),
-                "recipe": recipe,
-                "item_id": self.pack.item_renderer.item_id(&stack.item),
-                "count": stack.count,
-            }),
+            &[
+                ("player", raw_json(&player.to_string())),
+                ("recipe", raw_json(recipe)),
+                (
+                    "item_id",
+                    raw_json(&self.pack.item_renderer.item_id(&stack.item)),
+                ),
+                ("count", raw_json(&stack.count)),
+            ],
         );
     }
     /// The food level of the server player `player` (`name`) is about to change
@@ -9638,22 +9653,22 @@ impl Game<'_> {
             {
                 *canceled = true;
             }
-            quill_runtime::on_raw_event(
+            emit_raw_event(
                 "EntityCombust",
-                serde_json::json!({
-                    "entity": entity,
-                    "kind": kind,
-                    "causing": causing,
-                    "direct": direct,
-                }),
+                &[
+                    ("entity", raw_json(&entity)),
+                    ("kind", raw_json(kind)),
+                    ("causing", raw_json(&causing)),
+                    ("direct", raw_json(&direct)),
+                ],
             );
             if causing > 0 {
-                quill_runtime::on_raw_event(
+                emit_raw_event(
                     "EntityCombustByEntity",
-                    serde_json::json!({
-                        "entity": entity,
-                        "causing": causing,
-                    }),
+                    &[
+                        ("entity", raw_json(&entity)),
+                        ("causing", raw_json(&causing)),
+                    ],
                 );
             }
         }
@@ -11076,7 +11091,7 @@ impl Game<'_> {
         if let Some(log) = self.world.block_log.as_mut() {
             log.push((pos[0], pos[1], pos[2]));
         }
-        quill_runtime::on_raw_event("BlockEntitySync", serde_json::json!({ "pos": pos }));
+        emit_raw_event("BlockEntitySync", &[("pos", raw_json(&pos))]);
     }
     /// Playing, with nothing over the world: keys and zoom apply.
     pub(super) fn native_playing(&self) -> bool {
