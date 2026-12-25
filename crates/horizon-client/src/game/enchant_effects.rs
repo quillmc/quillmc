@@ -138,6 +138,7 @@ impl Game<'_> {
             let mut points = loss as i32;
             let mut cancel = false;
             self.native_item_damaged(uuid, &name, &stack.item, &mut points, &mut cancel);
+            super::native_hooks::emit_item_damaged_event(uuid, &name, &stack.item, points, cancel);
             loss = if cancel { 0 } else { points.max(0) as u32 };
         }
         if loss > 0 {

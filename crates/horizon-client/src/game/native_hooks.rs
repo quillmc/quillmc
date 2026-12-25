@@ -917,6 +917,25 @@ fn emit_raw_event(name: &str, entries: &[(&str, serde_json::Value)]) {
     quill_runtime::on_raw_event(name, serde_json::Value::Object(map));
 }
 
+pub(super) fn emit_item_damaged_event(
+    player: u128,
+    name: &str,
+    item: &str,
+    amount: i32,
+    cancelled: bool,
+) {
+    emit_raw_event(
+        "ItemDamaged",
+        &[
+            ("player", raw_json(&player.to_string())),
+            ("name", raw_json(name)),
+            ("item", raw_json(item)),
+            ("amount", raw_json(&amount)),
+            ("cancelled", raw_json(&cancelled)),
+        ],
+    );
+}
+
 /// The hook points' API version. The launcher reads this line from the
 /// source it builds; keep its form.
 pub(crate) const NATIVE_HOOKS_API: u32 = 645;
@@ -9360,16 +9379,6 @@ impl Game<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_item_damaged(self, mod_api::mods(), player, name, item, amount, cancel);
-        emit_raw_event(
-            "ItemDamaged",
-            &[
-                ("player", raw_json(&player.to_string())),
-                ("name", raw_json(name)),
-                ("item", raw_json(item)),
-                ("amount", raw_json(&*amount)),
-                ("cancelled", raw_json(&*cancel)),
-            ],
-        );
     }
     /// `player` threw `count` of `item` (`Player.drop`: the drop key, a
     /// menu's throw...), not what scatters when they die. It only hears.
