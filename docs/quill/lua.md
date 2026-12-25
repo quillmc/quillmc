@@ -253,7 +253,6 @@ the call queues work or has no result.
 | `quill.set_player_health` | `uuid_str`: string, `health`: number, `food`: integer, `saturation`: number | `nil` |
 | `quill.set_player_velocity` | `uuid_str`: string, `vx`: number, `vy`: number, `vz`: number | `nil` |
 | `quill.send_plugin_message` | `uuid_str`: string, `channel`: string, `data`: string | `nil` |
-| `quill.spawn_text_display` | `target`: string or `nil`, `entity_id`: integer, `uuid`: string, `x`: number, `y`: number, `z`: number, `translation_y`: number, `billboard`: integer, `text`: string, `opacity`: integer, `see_through`: boolean, `shadow`: boolean, `background`: integer | `nil` |
 | `quill.update_text_display` | `target`: string or `nil`, `entity_id`: integer, `translation_y`: number or `nil`, `text`: string or `nil`, `opacity`: integer or `nil`, `see_through`: boolean or `nil`, `shadow`: boolean or `nil`, `background`: integer or `nil` | `nil` |
 | `quill.destroy_virtual_entity` | `target`: string or `nil`, `entity_ids`: array of integers | `nil` |
 | `quill.teleport_virtual_entity` | `target`: string or `nil`, `entity_id`: integer, `x`: number, `y`: number, `z`: number, `yaw`: number, `pitch`: number | `nil` |

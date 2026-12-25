@@ -84,7 +84,7 @@ argument lists come from the source, the descriptions from the metadata in that 
 | `storage_get` | `plugin`: string, `key`: string | string or `null` | Per plugin; values are strings. |
 | `storage_set` | `plugin`: string, `key`: string, `value`: string | `true` | `value` is a string. |
 | `storage_delete` | `plugin`: string, `key`: string | boolean |  |
-| `storage_keys` | `plugin`: string | [key, ...] |  |
+| `storage_keys` | — | [key, ...] |  |
 | `shared_get` | `key`: string | string or `null` | Cross-plugin; only strings through this op. |
 | `shared_set` | `key`: string, `value`: string | `true` | `value` is a string. |
 | `shared_delete` | `key`: string | boolean |  |
@@ -139,10 +139,10 @@ argument lists come from the source, the descriptions from the metadata in that 
 | --- | --- | --- | --- |
 | `tcp_connect` | `host`: string, `port`: int, `timeout_ms`: optional (default `5000`) | connection id string | `timeout_ms` optional, default `5000`; errors on resolve/connect failure. |
 | `tcp_send` | `id`: int, `data`: string | [byte, ...] | integer bytes written | `data` is a string or an array of byte numbers; both are required. |
-| `tcp_recv` | `id`: int, `max_len`: optional (default `4096`), `timeout_ms`: optional (default `5000`) | array of byte numbers | `max_len` optional (default `4096`, clamped to 1..=1 MiB), `timeout_ms` optional (default `5000`); empty array on EOF; errors on timeout. |
+| `tcp_recv` | `id`: int, `max_len`: optional (default `4096`) | array of byte numbers | `max_len` optional (default `4096`, clamped to 1..=1 MiB), `timeout_ms` optional (default `5000`); empty array on EOF; errors on timeout. |
 | `tcp_close` | `id`: int | boolean | Closes a connection or a listener with that id. |
 | `tcp_listen` | `host`: string, `port`: int | listener id string | Non-blocking listener; errors on bind failure. |
-| `tcp_accept` | `id`: int, `timeout_ms`: optional (default `5000`) | connection id string | `timeout_ms` optional, default `5000`; polls until a connection arrives or the timeout expires. |
+| `tcp_accept` | `id`: int | connection id string | `timeout_ms` optional, default `5000`; polls until a connection arrives or the timeout expires. |
 | `http_get` | `plugin`: string, `url`: string, `callback`: string | `true` | Runs the GET on a worker thread; `callback` is an exported WASM function or Lua global called on the next server tick after completion. |
 | `http_post` | `plugin`: string, `url`: string, `callback`: string, `body`: optional (default `""`) | `true` | Same as `http_get` with a JSON body; `body` optional, default empty. |
 | `http_request` | `plugin`: string, `method`: string, `url`: string, `callback`: string, `body`: optional | `true` | Generic request on a worker thread: `method` is an HTTP method, `headers` an optional object, `body` optional, `timeout_ms` optional (default `10000`). Result has the same shape as `http_get`. |

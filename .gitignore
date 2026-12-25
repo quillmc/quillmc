@@ -45,7 +45,6 @@ crates/**/plugins/
 /exporters/
 
 # Local decompiler / research scripts (keep locally, never push)
-/tools/port_ledger.py
 /tools/generate_entity_tracking.py
 /tools/ci/vanilla-data.sh
 /tests/test_lab.py
