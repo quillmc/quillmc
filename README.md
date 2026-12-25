@@ -41,13 +41,13 @@ chmod +x ./quill-server
 
 On first launch, `quill-server` automatically queries `resources-mirror.txt` to bootstrap required protocol and game assets into `./resources` and binds to `0.0.0.0:25565`.
 
-### Prebuilt Linux binaries
+### Prebuilt binaries
 
-Linux builds are attached to [Releases](https://github.com/quillmc/quillmc/releases):
+Linux and Windows builds are attached to [Releases](https://github.com/quillmc/quillmc/releases):
 `quill-server-linux-x86_64-glibc228` runs on glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+,
 RHEL/Alma/Rocky 8+), and `quill-server-linux-x86_64-musl` is a static build for any x86-64
-Linux. See [docs/server-release.md](docs/server-release.md) for checksums, requirements and the
-build process.
+Linux. `quill-server-windows-x86_64.exe` is the Windows x64 build. See
+[docs/server-release.md](docs/server-release.md) for checksums, requirements and the build process.
 
 ## CLI & Configuration
 

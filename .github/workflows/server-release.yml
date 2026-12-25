@@ -43,6 +43,7 @@ jobs:
       - name: Verify glibc ceiling and package
         run: |
           set -euo pipefail
+          python3 tools/check_imports.py --server target/release/quill-server
           max="$(objdump -T target/release/quill-server | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
           echo "highest GLIBC symbol: $max"
           test "$(printf '%s\n' GLIBC_2.28 "$max" | sort -V | tail -1)" = "GLIBC_2.28"
@@ -102,8 +103,42 @@ jobs:
           name: musl
           path: out/*
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec
+        with:
+          toolchain: 1.101.0
+
+      - name: Build Windows x64 server
+        shell: bash
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked -p horizon-client --bin quill-server --no-default-features
+
+      - name: Verify Windows binary and package
+        shell: bash
+        run: |
+          set -euo pipefail
+          python tools/check_pe_arch.py x64 target/release/quill-server.exe
+          python tools/check_imports.py target/release/quill-server.exe
+          mkdir -p out
+          cp target/release/quill-server.exe out/quill-server-windows-x86_64.exe
+          (cd out && sha256sum quill-server-windows-x86_64.exe > quill-server-windows-x86_64.exe.sha256)
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: out/*
+
   publish:
-    needs: [glibc, musl]
+    needs: [glibc, musl, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
@@ -113,6 +148,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: musl
+          path: out
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
           path: out
       - name: Publish release
         env:
