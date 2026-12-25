@@ -48,7 +48,7 @@ should support:
 
 The workflow fails if the glibc binary needs a symbol newer than `GLIBC_2.28`, links
 `libasound` or `libudev`, or the musl binary is not statically linked. The release is updated
-when a `v*` tag is pushed, or by running the workflow by hand:
+when a `v*` tag is pushed, or by running the workflow by hand with a tag to build:
 
 ```sh
 gh workflow run server-release.yml -f tag=v0.1.0
