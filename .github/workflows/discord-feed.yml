@@ -1,0 +1,65 @@
+name: discord-feed
+
+on:
+  push:
+    branches: [main]
+  issues:
+    types: [opened, reopened, closed]
+  pull_request:
+    types: [opened, reopened, closed]
+  release:
+    types: [published]
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          DISCORD_FEED_WEBHOOK: ${{ secrets.DISCORD_FEED_WEBHOOK }}
+        with:
+          script: |
+            const { eventName, payload, repo } = context;
+            const actor = payload.sender?.login ?? 'github-actions';
+            const R = repo.owner + '/' + repo.repo;
+            let title, url, description = '', fields = [];
+            if (eventName === 'push') {
+              const branch = payload.ref.replace('refs/heads/', '');
+              title = `Push to ${branch}`;
+              url = payload.compare;
+              description = (payload.commits || []).slice(-5)
+                .map(c => `\`${c.id.slice(0, 7)}\` ${c.message.split('\n')[0]} — ${c.author.name}`)
+                .join('\n') || '(no commits)';
+              fields.push({ name: 'Commits', value: String(payload.commits?.length ?? 0), inline: true });
+            } else if (eventName === 'issues') {
+              title = `Issue ${payload.action}: #${payload.issue.number} ${payload.issue.title}`;
+              url = payload.issue.html_url;
+            } else if (eventName === 'pull_request') {
+              const pr = payload.pull_request;
+              title = `PR ${payload.action}${pr.merged ? ' (merged)' : ''}: #${pr.number} ${pr.title}`;
+              url = pr.html_url;
+            } else if (eventName === 'release') {
+              title = `Release ${payload.action}: ${payload.release.name || payload.release.tag_name}`;
+              url = payload.release.html_url;
+            } else {
+              return;
+            }
+            fields.push(
+              { name: 'Repo', value: R, inline: true },
+              { name: 'By', value: actor, inline: true }
+            );
+            await fetch(process.env.DISCORD_FEED_WEBHOOK, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                username: 'QuillMC GitHub',
+                embeds: [{
+                  title,
+                  url,
+                  description: description || undefined,
+                  color: 0x2f81f7,
+                  fields,
+                  timestamp: new Date().toISOString()
+                }]
+              })
+            });
