@@ -37,16 +37,16 @@ sha256sum -c quill-server-linux-x86_64-glibc228.sha256
 
 ## How the binaries are built
 
-[`.github/workflows/server-release.yml`](../.github/workflows/server-release.yml) builds both
-assets on a GitHub-hosted Ubuntu runner, inside containers with the glibc each build should
-support:
+[`.github/workflows/server-release.yml`](../.github/workflows/server-release.yml) builds the two
+assets in parallel on GitHub-hosted Ubuntu runners, inside containers with the glibc each build
+should support:
 
 - **glibc 2.28:** `debian:10` (glibc 2.28), Rust 1.101.0 from `rustup`, and
   `cargo build --release --locked -p horizon-client --bin quill-server --no-default-features`.
 - **musl:** `ubuntu:24.04` with `musl-tools`, the same command with
   `--target x86_64-unknown-linux-musl`, `musl-gcc` as the linker and `+crt-static`.
 
-The job fails if the glibc binary needs a symbol newer than `GLIBC_2.28`, links
+The workflow fails if the glibc binary needs a symbol newer than `GLIBC_2.28`, links
 `libasound` or `libudev`, or the musl binary is not statically linked. The release is updated
 when a `v*` tag is pushed, or by running the workflow by hand:
 
