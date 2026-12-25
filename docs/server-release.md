@@ -64,7 +64,7 @@ docker run --rm -v "$PWD:/src" -w /src \
   -v /etc/ssl/certs/ca-certificates.crt:/host-ca.pem:ro \
   -e SSL_CERT_FILE=/host-ca.pem -e CURL_CA_BUNDLE=/host-ca.pem \
   debian:10 bash -euxc '
-    printf "deb http://archive.debian.org/debian buster main\n" > /etc/apt/sources.list
+    printf "deb http://archive.debian.org/debian buster main\ndeb http://archive.debian.org/debian buster-updates main\ndeb http://archive.debian.org/debian-security buster/updates main\n" > /etc/apt/sources.list
     apt-get -o Acquire::Check-Valid-Until=false update
     apt-get install -y --no-install-recommends build-essential cmake curl pkg-config
     curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.101.0
