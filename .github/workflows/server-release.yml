@@ -1,0 +1,95 @@
+name: server-release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and update"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build glibc 2.28 binary on Debian 10
+        run: |
+          docker run --rm \
+            -v "$PWD:/src" -w /src \
+            -v /etc/ssl/certs/ca-certificates.crt:/host-ca.pem:ro \
+            -e SSL_CERT_FILE=/host-ca.pem \
+            -e CURL_CA_BUNDLE=/host-ca.pem \
+            -e DEBIAN_FRONTEND=noninteractive \
+            debian:10 bash -euxc '
+              printf "deb http://archive.debian.org/debian buster main\n" > /etc/apt/sources.list
+              apt-get -o Acquire::Check-Valid-Until=false update
+              apt-get install -y --no-install-recommends build-essential cmake curl pkg-config
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --default-toolchain 1.101.0
+              . /root/.cargo/env
+              cargo build --release --locked -p horizon-client --bin quill-server --no-default-features
+            '
+
+      - name: Build static musl binary on Ubuntu 24.04
+        run: |
+          docker run --rm \
+            -v "$PWD:/src" -w /src \
+            -e DEBIAN_FRONTEND=noninteractive \
+            ubuntu:24.04 bash -euxc '
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential cmake curl musl-tools pkg-config
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+                | sh -s -- -y --profile minimal --default-toolchain 1.101.0
+              . /root/.cargo/env
+              rustup target add x86_64-unknown-linux-musl
+              export CC_x86_64_unknown_linux_musl=musl-gcc
+              export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+              export RUSTFLAGS="-C target-feature=+crt-static"
+              cargo build --release --locked --target x86_64-unknown-linux-musl \
+                -p horizon-client --bin quill-server --no-default-features
+            '
+
+      - name: Verify and package
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          cp target/release/quill-server out/quill-server-linux-x86_64-glibc228
+          cp target/x86_64-unknown-linux-musl/release/quill-server out/quill-server-linux-x86_64-musl
+
+          max="$(objdump -T out/quill-server-linux-x86_64-glibc228 | grep -o 'GLIBC_[0-9.]*' | sort -Vu | tail -1)"
+          echo "highest GLIBC symbol: $max"
+          test "$(printf '%s\n' GLIBC_2.28 "$max" | sort -V | tail -1)" = "GLIBC_2.28"
+          if ldd out/quill-server-linux-x86_64-glibc228 | grep -Eq 'libasound|libudev'; then
+            echo "server binary must not link audio or controller libraries" >&2
+            exit 1
+          fi
+
+          file out/quill-server-linux-x86_64-musl | grep -Eq 'statically linked|static-pie linked'
+
+          (cd out && sha256sum quill-server-linux-x86_64-glibc228 > quill-server-linux-x86_64-glibc228.sha256)
+          (cd out && sha256sum quill-server-linux-x86_64-musl > quill-server-linux-x86_64-musl.sha256)
+          ls -lh out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: quill-server-linux
+          path: out/*
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" -R "$GITHUB_REPOSITORY" \
+                 --title "QuillMC Server $TAG" --target "$GITHUB_SHA" --generate-notes
+          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" out/* --clobber

@@ -41,6 +41,14 @@ chmod +x ./quill-server
 
 On first launch, `quill-server` automatically queries `resources-mirror.txt` to bootstrap required protocol and game assets into `./resources` and binds to `0.0.0.0:25565`.
 
+### Prebuilt Linux binaries
+
+Linux builds are attached to [Releases](https://github.com/quillmc/quillmc/releases):
+`quill-server-linux-x86_64-glibc228` runs on glibc 2.28 or newer (Debian 10+, Ubuntu 20.04+,
+RHEL/Alma/Rocky 8+), and `quill-server-linux-x86_64-musl` is a static build for any x86-64
+Linux. See [docs/server-release.md](docs/server-release.md) for checksums, requirements and the
+build process.
+
 ## CLI & Configuration
 
 ```sh
@@ -69,7 +77,7 @@ QuillMC features a high-performance WebAssembly plugin runtime (`quill-runtime`)
 
 ### Prerequisites
 - **Rust 1.90+**
-- On Linux: `libasound2-dev libudev-dev pkg-config`
+- A C compiler and `pkg-config` for the C dependencies (the server build does not need ALSA or udev)
 
 ### Compilation
 ```sh
@@ -77,7 +85,7 @@ git clone https://github.com/quillmc/quillmc.git
 cd quillmc
 
 # Build dedicated server binary
-cargo build --release -p quill-server
+cargo build --release -p horizon-client --bin quill-server --no-default-features
 
 # Run the compiled server
 ./target/release/quill-server
