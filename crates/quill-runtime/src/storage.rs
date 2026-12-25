@@ -58,9 +58,9 @@ impl PluginStorage {
 
     pub fn get(&mut self, plugin_name: &str, key: &str) -> Option<String> {
         let data = self.load_plugin_data(plugin_name);
-        data.get(key).and_then(|v| match v {
-            Value::String(s) => Some(s.clone()),
-            other => Some(other.to_string()),
+        data.get(key).map(|v| match v {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
         })
     }
 
@@ -125,7 +125,8 @@ mod tests {
 
     #[test]
     fn test_storage_lifecycle() {
-        let temp_dir = std::env::temp_dir().join(format!("quill_storage_test_{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("quill_storage_test_{}", std::process::id()));
         let mut storage = PluginStorage::new(&temp_dir);
 
         assert_eq!(storage.get("AuthPlugin", "hash_steve"), None);

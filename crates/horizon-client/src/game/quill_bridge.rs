@@ -22,12 +22,14 @@ impl Game<'_> {
                     .inventory
                     .iter()
                     .take(36)
-                    .map(|slot| {
-                        slot.as_ref().map(|stack| self.quill_stack(stack))
-                    })
+                    .map(|slot| slot.as_ref().map(|stack| self.quill_stack(stack)))
                     .collect();
                 quill_runtime::set_player_inventory_snapshot(g.uuid, slots);
-                let armor = g.armor.iter().map(|slot| slot.as_ref().map(|s| self.quill_stack(s))).collect();
+                let armor = g
+                    .armor
+                    .iter()
+                    .map(|slot| slot.as_ref().map(|s| self.quill_stack(s)))
+                    .collect();
                 let offhand = g.offhand.as_ref().map(|s| self.quill_stack(s));
                 let ender = g
                     .ender_items
@@ -204,8 +206,8 @@ impl Game<'_> {
                 }
             }
         }
-        quill_runtime::on_custom_block_tick(&self.dim.id().to_string());
-        quill_runtime::on_custom_entity_tick(&self.dim.id().to_string());
+        quill_runtime::on_custom_block_tick(self.dim.id());
+        quill_runtime::on_custom_entity_tick(self.dim.id());
         let actions = quill_runtime::drain_queued_actions();
         if actions.is_empty() {
             return;
@@ -312,7 +314,9 @@ impl Game<'_> {
                     background,
                 } => {
                     let type_id = if let Some(host) = self.lan.as_ref() {
-                        host.hub.registry_id("minecraft:entity_type", "minecraft:text_display").unwrap_or(101)
+                        host.hub
+                            .registry_id("minecraft:entity_type", "minecraft:text_display")
+                            .unwrap_or(101)
                     } else {
                         101
                     };
@@ -320,14 +324,44 @@ impl Game<'_> {
                     let comp_json = comp.to_json_value();
                     let text_nbt = horizon_client::lan::data::component_nbt(&comp_json);
 
-                    let mut values = Vec::new();
-                    values.push((11, horizon_protocol::entity_data::serializer::VECTOR3, horizon_protocol::entity_data::Value::Floats(vec![0.0, translation_y, 0.0])));
-                    values.push((15, horizon_protocol::entity_data::serializer::BYTE, horizon_protocol::entity_data::Value::Byte(billboard as i8)));
-                    values.push((23, horizon_protocol::entity_data::serializer::COMPONENT, horizon_protocol::entity_data::Value::Text(text_nbt)));
-                    values.push((25, horizon_protocol::entity_data::serializer::INT, horizon_protocol::entity_data::Value::Int(background)));
-                    values.push((26, horizon_protocol::entity_data::serializer::BYTE, horizon_protocol::entity_data::Value::Byte(opacity)));
-                    let flags: i8 = (if shadow { 1 } else { 0 }) | (if see_through { 2 } else { 0 });
-                    values.push((27, horizon_protocol::entity_data::serializer::BYTE, horizon_protocol::entity_data::Value::Byte(flags)));
+                    let flags: i8 =
+                        (if shadow { 1 } else { 0 }) | (if see_through { 2 } else { 0 });
+                    let values = vec![
+                        (
+                            11,
+                            horizon_protocol::entity_data::serializer::VECTOR3,
+                            horizon_protocol::entity_data::Value::Floats(vec![
+                                0.0,
+                                translation_y,
+                                0.0,
+                            ]),
+                        ),
+                        (
+                            15,
+                            horizon_protocol::entity_data::serializer::BYTE,
+                            horizon_protocol::entity_data::Value::Byte(billboard as i8),
+                        ),
+                        (
+                            23,
+                            horizon_protocol::entity_data::serializer::COMPONENT,
+                            horizon_protocol::entity_data::Value::Text(text_nbt),
+                        ),
+                        (
+                            25,
+                            horizon_protocol::entity_data::serializer::INT,
+                            horizon_protocol::entity_data::Value::Int(background),
+                        ),
+                        (
+                            26,
+                            horizon_protocol::entity_data::serializer::BYTE,
+                            horizon_protocol::entity_data::Value::Byte(opacity),
+                        ),
+                        (
+                            27,
+                            horizon_protocol::entity_data::serializer::BYTE,
+                            horizon_protocol::entity_data::Value::Byte(flags),
+                        ),
+                    ];
 
                     let data_packet = C::SetEntityData(play::SetEntityData {
                         id: entity_id,
@@ -371,24 +405,44 @@ impl Game<'_> {
                 } => {
                     let mut values = Vec::new();
                     if let Some(ty) = translation_y {
-                        values.push((11, horizon_protocol::entity_data::serializer::VECTOR3, horizon_protocol::entity_data::Value::Floats(vec![0.0, ty, 0.0])));
+                        values.push((
+                            11,
+                            horizon_protocol::entity_data::serializer::VECTOR3,
+                            horizon_protocol::entity_data::Value::Floats(vec![0.0, ty, 0.0]),
+                        ));
                     }
                     if let Some(t) = text {
                         let comp = quill_api::Component::smart_parse(&t);
                         let comp_json = comp.to_json_value();
                         let text_nbt = horizon_client::lan::data::component_nbt(&comp_json);
-                        values.push((23, horizon_protocol::entity_data::serializer::COMPONENT, horizon_protocol::entity_data::Value::Text(text_nbt)));
+                        values.push((
+                            23,
+                            horizon_protocol::entity_data::serializer::COMPONENT,
+                            horizon_protocol::entity_data::Value::Text(text_nbt),
+                        ));
                     }
                     if let Some(bg) = background {
-                        values.push((25, horizon_protocol::entity_data::serializer::INT, horizon_protocol::entity_data::Value::Int(bg)));
+                        values.push((
+                            25,
+                            horizon_protocol::entity_data::serializer::INT,
+                            horizon_protocol::entity_data::Value::Int(bg),
+                        ));
                     }
                     if let Some(op) = opacity {
-                        values.push((26, horizon_protocol::entity_data::serializer::BYTE, horizon_protocol::entity_data::Value::Byte(op)));
+                        values.push((
+                            26,
+                            horizon_protocol::entity_data::serializer::BYTE,
+                            horizon_protocol::entity_data::Value::Byte(op),
+                        ));
                     }
                     if see_through.is_some() || shadow.is_some() {
                         let flags: i8 = (if shadow.unwrap_or(false) { 1 } else { 0 })
                             | (if see_through.unwrap_or(false) { 2 } else { 0 });
-                        values.push((27, horizon_protocol::entity_data::serializer::BYTE, horizon_protocol::entity_data::Value::Byte(flags)));
+                        values.push((
+                            27,
+                            horizon_protocol::entity_data::serializer::BYTE,
+                            horizon_protocol::entity_data::Value::Byte(flags),
+                        ));
                     }
 
                     if !values.is_empty() {
@@ -439,20 +493,20 @@ impl Game<'_> {
                     yaw,
                     pitch,
                 } => {
-                    if let Some(host) = self.lan.as_mut() {
-                        if let Some(g) = host.hub.guests.iter_mut().find(|g| g.uuid == player_uuid) {
-                            g.position = [x, y, z];
-                            g.yaw = yaw;
-                            g.pitch = pitch;
-                            g.send(&C::PlayerPosition(play::PlayerPosition {
-                                teleport: 0,
-                                position: [x, y, z],
-                                delta: [0.0, 0.0, 0.0],
-                                yaw,
-                                pitch,
-                                relatives: 0,
-                            }));
-                        }
+                    if let Some(host) = self.lan.as_mut()
+                        && let Some(g) = host.hub.guests.iter_mut().find(|g| g.uuid == player_uuid)
+                    {
+                        g.position = [x, y, z];
+                        g.yaw = yaw;
+                        g.pitch = pitch;
+                        g.send(&C::PlayerPosition(play::PlayerPosition {
+                            teleport: 0,
+                            position: [x, y, z],
+                            delta: [0.0, 0.0, 0.0],
+                            yaw,
+                            pitch,
+                            relatives: 0,
+                        }));
                     }
                 }
                 quill_api::virtual_world::VirtualAction::SendActionBar {
@@ -487,7 +541,8 @@ impl Game<'_> {
                                 if let Some(sub) = &subtitle {
                                     let sub_comp = quill_api::Component::smart_parse(sub);
                                     let sub_json = sub_comp.to_json_value();
-                                    let sub_nbt = horizon_client::lan::data::component_nbt(&sub_json);
+                                    let sub_nbt =
+                                        horizon_client::lan::data::component_nbt(&sub_json);
                                     g.send(&C::SetSubtitleText(play::Text { text: sub_nbt }));
                                 }
                             }
@@ -498,25 +553,25 @@ impl Game<'_> {
                     player_uuid,
                     game_mode,
                 } => {
-                    if let Some(host) = self.lan.as_mut() {
-                        if let Some(g) = host.hub.guests.iter_mut().find(|g| g.uuid == player_uuid) {
-                            g.game_mode = game_mode;
-                            g.send(&C::GameEvent(play::GameEvent {
-                                event: 3,
-                                param: game_mode as f32,
-                            }));
-                        }
+                    if let Some(host) = self.lan.as_mut()
+                        && let Some(g) = host.hub.guests.iter_mut().find(|g| g.uuid == player_uuid)
+                    {
+                        g.game_mode = game_mode;
+                        g.send(&C::GameEvent(play::GameEvent {
+                            event: 3,
+                            param: game_mode as f32,
+                        }));
                     }
                 }
                 quill_api::virtual_world::VirtualAction::SetPlayerFlying {
                     player_uuid,
                     flying,
                 } => {
-                    if let Some(host) = self.lan.as_mut() {
-                        if let Some(g) = host.hub.guests.iter_mut().find(|g| g.uuid == player_uuid) {
-                            g.flying = flying;
-                            g.send(&g.abilities());
-                        }
+                    if let Some(host) = self.lan.as_mut()
+                        && let Some(g) = host.hub.guests.iter_mut().find(|g| g.uuid == player_uuid)
+                    {
+                        g.flying = flying;
+                        g.send(&g.abilities());
                     }
                 }
                 quill_api::virtual_world::VirtualAction::SetWorldBlock {
@@ -615,10 +670,7 @@ impl Game<'_> {
                         }
                     }
                 }
-                quill_api::virtual_world::VirtualAction::GiveItem {
-                    player_uuid,
-                    item,
-                } => {
+                quill_api::virtual_world::VirtualAction::GiveItem { player_uuid, item } => {
                     let proto_stack = convert_item(&item);
                     let server_stack = self.horizon_stack(&item);
                     let packet = C::ContainerSetSlot(play::ContainerSetSlot {
@@ -643,12 +695,11 @@ impl Game<'_> {
                     channel,
                     data,
                 } => {
-                    let packet = C::CustomPayload(
-                        horizon_protocol::packets::configuration::CustomPayload {
+                    let packet =
+                        C::CustomPayload(horizon_protocol::packets::configuration::CustomPayload {
                             channel,
                             data,
-                        },
-                    );
+                        });
                     if let Some(host) = self.lan.as_ref() {
                         for g in &host.hub.guests {
                             if g.uuid == player_uuid {
@@ -800,9 +851,8 @@ impl Game<'_> {
                     color,
                     players,
                 } => {
-                    let empty_comp = || {
-                        horizon_client::lan::data::component_nbt(&serde_json::json!(""))
-                    };
+                    let empty_comp =
+                        || horizon_client::lan::data::component_nbt(&serde_json::json!(""));
                     let pre_tag = prefix
                         .map(|p| {
                             let c = quill_api::Component::smart_parse(&p);
@@ -815,7 +865,8 @@ impl Game<'_> {
                             horizon_client::lan::data::component_nbt(&c.to_json_value())
                         })
                         .unwrap_or_else(empty_comp);
-                    let disp_tag = horizon_client::lan::data::component_nbt(&serde_json::json!(&name));
+                    let disp_tag =
+                        horizon_client::lan::data::component_nbt(&serde_json::json!(&name));
                     let vis = if name == "displaytags_hide" { 1 } else { 0 };
 
                     let packet = C::SetPlayerTeam(play::SetPlayerTeam {
@@ -880,8 +931,10 @@ impl Game<'_> {
                     let id = format!("quill:toast_{}_{}", icon_item_id, frame);
                     let comp_title = quill_api::Component::smart_parse(&title);
                     let comp_desc = quill_api::Component::smart_parse(&description);
-                    let title_tag = horizon_client::lan::data::component_nbt(&comp_title.to_json_value());
-                    let desc_tag = horizon_client::lan::data::component_nbt(&comp_desc.to_json_value());
+                    let title_tag =
+                        horizon_client::lan::data::component_nbt(&comp_title.to_json_value());
+                    let desc_tag =
+                        horizon_client::lan::data::component_nbt(&comp_desc.to_json_value());
                     let icon_stack = horizon_protocol::item::Stack::new(icon_item_id as i32, 1);
 
                     let packet = C::UpdateAdvancements(play::UpdateAdvancements {
@@ -904,10 +957,7 @@ impl Game<'_> {
                             y: 0.0,
                         }],
                         removed: Vec::new(),
-                        progress: vec![(
-                            id,
-                            vec![("criterion".to_string(), Some(1))],
-                        )],
+                        progress: vec![(id, vec![("criterion".to_string(), Some(1))])],
                         show: true,
                     });
                     if let Some(host) = self.lan.as_ref() {
@@ -1010,10 +1060,7 @@ impl Game<'_> {
                         radius: power,
                         block_count: 0,
                         knockback: None,
-                        particle: horizon_protocol::entity_data::Particle {
-                            id: 0,
-                            data: None,
-                        },
+                        particle: horizon_protocol::entity_data::Particle { id: 0, data: None },
                         sound: (0, Some(("minecraft:entity.generic.explode".into(), None))),
                         block_particles: Vec::new(),
                         play_sound: true,
@@ -1036,7 +1083,10 @@ impl Game<'_> {
                         for g in &host.hub.guests {
                             g.send(&packet);
                             if thundering {
-                                g.send(&C::GameEvent(play::GameEvent { event: 8, param: 1.0 }));
+                                g.send(&C::GameEvent(play::GameEvent {
+                                    event: 8,
+                                    param: 1.0,
+                                }));
                             }
                         }
                     }
@@ -1059,7 +1109,10 @@ impl Game<'_> {
                     let comp = quill_api::Component::smart_parse(&reason);
                     let nbt = horizon_client::lan::data::component_nbt(&comp.to_json_value());
                     if let Some(host) = self.lan.as_mut() {
-                        let conns: Vec<u32> = host.hub.guests.iter()
+                        let conns: Vec<u32> = host
+                            .hub
+                            .guests
+                            .iter()
                             .filter(|g| g.uuid == player_uuid)
                             .map(|g| g.conn)
                             .collect();
@@ -1112,7 +1165,9 @@ impl Game<'_> {
                                 continue;
                             }
                             let Some(m) = g.motion.as_mut() else { continue };
-                            let Some(key) = m.attributes.key(&full) else { continue };
+                            let Some(key) = m.attributes.key(&full) else {
+                                continue;
+                            };
                             let Ok(Some(handle)) = m.attributes.get_instance(Some(key)) else {
                                 continue;
                             };
@@ -1127,10 +1182,7 @@ impl Game<'_> {
                         }
                     }
                 }
-                quill_api::virtual_world::VirtualAction::SetPlayerCursor {
-                    player_uuid,
-                    item,
-                } => {
+                quill_api::virtual_world::VirtualAction::SetPlayerCursor { player_uuid, item } => {
                     let server_stack = item.as_ref().and_then(|it| self.horizon_stack(it));
                     if let Some(host) = self.lan.as_mut() {
                         let net = host.hub.stack(&server_stack);
@@ -1228,31 +1280,44 @@ impl Game<'_> {
                         player_uuid as i32,
                     ];
                     let kind = match gossip_type {
-                        quill_api::types::GossipType::MajorNegative => horizon_client::gossip::GossipType::MajorNegative,
-                        quill_api::types::GossipType::MinorNegative => horizon_client::gossip::GossipType::MinorNegative,
-                        quill_api::types::GossipType::MinorPositive => horizon_client::gossip::GossipType::MinorPositive,
-                        quill_api::types::GossipType::MajorPositive => horizon_client::gossip::GossipType::MajorPositive,
-                        quill_api::types::GossipType::Trading => horizon_client::gossip::GossipType::Trading,
+                        quill_api::types::GossipType::MajorNegative => {
+                            horizon_client::gossip::GossipType::MajorNegative
+                        }
+                        quill_api::types::GossipType::MinorNegative => {
+                            horizon_client::gossip::GossipType::MinorNegative
+                        }
+                        quill_api::types::GossipType::MinorPositive => {
+                            horizon_client::gossip::GossipType::MinorPositive
+                        }
+                        quill_api::types::GossipType::MajorPositive => {
+                            horizon_client::gossip::GossipType::MajorPositive
+                        }
+                        quill_api::types::GossipType::Trading => {
+                            horizon_client::gossip::GossipType::Trading
+                        }
                     };
-                    if let Some(i) = self.mobs.iter().position(|m| m.id == villager_entity_id as u32) {
-                        horizon_client::mobs::villager::ext_mut(&mut self.mobs[i]).gossips.add(uuid, kind, value);
+                    if let Some(i) = self
+                        .mobs
+                        .iter()
+                        .position(|m| m.id == villager_entity_id as u32)
+                    {
+                        horizon_client::mobs::villager::ext_mut(&mut self.mobs[i])
+                            .gossips
+                            .add(uuid, kind, value);
                     }
                 }
                 quill_api::virtual_world::VirtualAction::SpawnEntity { kind, x, y, z } => {
                     let def = quill_runtime::resolve_custom_entity_def(&kind);
                     let alias_name = kind.clone();
-                    let child_kind = def
-                        .as_ref()
-                        .map(|d| d.base_entity.clone())
-                        .unwrap_or(kind);
+                    let child_kind = def.as_ref().map(|d| d.base_entity.clone()).unwrap_or(kind);
                     if let Some(id) = self.spawn_mob(&child_kind, [x, y, z], false) {
                         if def.is_some() {
                             quill_runtime::register_custom_entity_instance(id as i32, &alias_name);
                         }
-                        if let Some(max_health) = def.and_then(|d| d.max_health) {
-                            if let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id) {
-                                mob.health = max_health;
-                            }
+                        if let Some(max_health) = def.and_then(|d| d.max_health)
+                            && let Some(mob) = self.mobs.iter_mut().find(|m| m.id == id)
+                        {
+                            mob.health = max_health;
                         }
                     }
                 }
@@ -1292,12 +1357,7 @@ impl Game<'_> {
                     let dim = self.dim.id().to_string();
                     self.native_mob_stop(&dim, entity_id as u32);
                 }
-                quill_api::virtual_world::VirtualAction::MobLookAt {
-                    entity_id,
-                    x,
-                    y,
-                    z,
-                } => {
+                quill_api::virtual_world::VirtualAction::MobLookAt { entity_id, x, y, z } => {
                     let dim = self.dim.id().to_string();
                     self.native_mob_look_at(&dim, entity_id as u32, [x, y, z]);
                 }
@@ -1323,19 +1383,18 @@ impl Game<'_> {
                 } => {
                     let short = attribute.strip_prefix("minecraft:").unwrap_or(&attribute);
                     let mut handled = false;
-                    if let Some(attr) = horizon_client::mobs::finalize::command_attr(short) {
-                        if let Some(m) = self.mobs.iter_mut().find(|m| m.id == entity_id as u32) {
-                            if horizon_client::mobs::finalize::default_value(m, attr).is_some() {
-                                horizon_client::mobs::finalize::set_base(m, attr, value);
-                                if matches!(attr, horizon_client::mobs::finalize::Attr::MaxHealth) {
-                                    let max = horizon_client::mobs::finalize::max_health(m);
-                                    if m.health > max {
-                                        m.health = max;
-                                    }
-                                }
-                                handled = true;
+                    if let Some(attr) = horizon_client::mobs::finalize::command_attr(short)
+                        && let Some(m) = self.mobs.iter_mut().find(|m| m.id == entity_id as u32)
+                        && horizon_client::mobs::finalize::default_value(m, attr).is_some()
+                    {
+                        horizon_client::mobs::finalize::set_base(m, attr, value);
+                        if matches!(attr, horizon_client::mobs::finalize::Attr::MaxHealth) {
+                            let max = horizon_client::mobs::finalize::max_health(m);
+                            if m.health > max {
+                                m.health = max;
                             }
                         }
+                        handled = true;
                     }
                     if !handled {
                         let full = if attribute.starts_with("minecraft:") {
@@ -1347,14 +1406,12 @@ impl Game<'_> {
                         if let Some(map) = self.generic_attributes(
                             super::commands::Target::Mob(entity_id as u32),
                             &full,
-                        ) {
-                            if let Some(key) = catalog.id(&full) {
-                                if map.has(key) {
-                                    map.edit(key, |instance, observer| {
-                                        let _ = instance.set_base_value(value, observer);
-                                    });
-                                }
-                            }
+                        ) && let Some(key) = catalog.id(&full)
+                            && map.has(key)
+                        {
+                            map.edit(key, |instance, observer| {
+                                let _ = instance.set_base_value(value, observer);
+                            });
                         }
                     }
                 }
@@ -1389,11 +1446,8 @@ impl Game<'_> {
                                         g.armor[(103 - slot) as usize] = server_stack.clone()
                                     }
                                     150 => g.offhand = server_stack.clone(),
-                                    200..=226 => {
-                                        if item.is_some() || server_stack.is_none() {
-                                            g.ender_items[(slot - 200) as usize] =
-                                                server_stack.clone();
-                                        }
+                                    200..=226 if (item.is_some() || server_stack.is_none()) => {
+                                        g.ender_items[(slot - 200) as usize] = server_stack.clone();
                                     }
                                     _ => {}
                                 }
@@ -1438,10 +1492,8 @@ impl Game<'_> {
                     }
                 }
                 quill_api::virtual_world::VirtualAction::SetBlockEntityNbt { pos, nbt } => {
-                    let command = format!(
-                        "data merge block {} {} {} {}",
-                        pos[0], pos[1], pos[2], nbt
-                    );
+                    let command =
+                        format!("data merge block {} {} {} {}", pos[0], pos[1], pos[2], nbt);
                     let _ = self.run_command_quietly(&command);
                 }
                 quill_api::virtual_world::VirtualAction::DamageEntity { entity_id, amount } => {
@@ -1723,7 +1775,11 @@ impl Game<'_> {
                     );
                     let _ = self.run_command_quietly(&cmd);
                 }
-                quill_api::virtual_world::VirtualAction::SetBlockContainerSlot { pos, slot, item } => {
+                quill_api::virtual_world::VirtualAction::SetBlockContainerSlot {
+                    pos,
+                    slot,
+                    item,
+                } => {
                     let new_stack = item.as_ref().and_then(|it| self.horizon_stack(it));
                     if let Some(horizon_client::containers::BlockEntity::Chest(items)) =
                         self.world.block_entities.get_mut(&(pos[0], pos[1], pos[2]))
@@ -1785,25 +1841,27 @@ impl Game<'_> {
                             _ => super::Dim::Overworld,
                         };
                         let seed = desc.map(|d| d.seed).unwrap_or(self.level.seed as u64);
-                        if self.enter_custom_level(None, &world, base_dim, seed).is_ok() {
-                            if let Some(mut host) = self.lan.take() {
-                                let ctx = self.server_ctx();
-                                if let Some(i) =
-                                    host.hub.guests.iter().position(|g| g.uuid == player_uuid)
-                                {
-                                    host.hub.guests[i].new_body(true);
-                                    host.hub.change_level(
-                                        i,
-                                        [x, y, z],
-                                        yaw,
-                                        Some(pitch),
-                                        false,
-                                        0,
-                                        &ctx,
-                                    );
-                                }
-                                self.lan = Some(host);
+                        if self
+                            .enter_custom_level(None, &world, base_dim, seed)
+                            .is_ok()
+                            && let Some(mut host) = self.lan.take()
+                        {
+                            let ctx = self.server_ctx();
+                            if let Some(i) =
+                                host.hub.guests.iter().position(|g| g.uuid == player_uuid)
+                            {
+                                host.hub.guests[i].new_body(true);
+                                host.hub.change_level(
+                                    i,
+                                    [x, y, z],
+                                    yaw,
+                                    Some(pitch),
+                                    false,
+                                    0,
+                                    &ctx,
+                                );
                             }
+                            self.lan = Some(host);
                         }
                     }
                 }
@@ -1879,10 +1937,7 @@ impl Game<'_> {
                                 horizon_world::nbt::Limits::templates(),
                             )
                         {
-                            let root = named
-                                .tag
-                                .get("Schematic")
-                                .unwrap_or(&named.tag);
+                            let root = named.tag.get("Schematic").unwrap_or(&named.tag);
                             let w = match root.get("Width") {
                                 Some(horizon_world::nbt::Tag::Short(v)) => (*v).max(0) as u32,
                                 _ => 0,
@@ -1896,7 +1951,8 @@ impl Game<'_> {
                                 _ => 0,
                             };
                             let blocks_tag = root.get("Blocks").unwrap_or(root);
-                            let palette_tag = blocks_tag.get("Palette").or_else(|| root.get("Palette"));
+                            let palette_tag =
+                                blocks_tag.get("Palette").or_else(|| root.get("Palette"));
                             let data_tag = blocks_tag.get("Data").or_else(|| root.get("BlockData"));
                             if w > 0
                                 && h > 0
@@ -1926,7 +1982,7 @@ impl Game<'_> {
                                     let mut val = 0u32;
                                     let mut shift = 0u32;
                                     while cursor < data.len() {
-                                        let b = data[cursor] as u8;
+                                        let b = data[cursor];
                                         cursor += 1;
                                         val |= u32::from(b & 0x7F) << shift;
                                         if b & 0x80 == 0 {
@@ -2083,18 +2139,16 @@ impl Game<'_> {
             self.pack.item_renderer.item_id(&stack.item),
             stack.count as i32,
         );
-        if let Some(tag) = horizon_client::item_data::encode_components_with_items(
-            stack,
-            self.res.items(),
-        ) {
+        if let Some(tag) =
+            horizon_client::item_data::encode_components_with_items(stack, self.res.items())
+        {
             let named = horizon_world::nbt::NamedTag {
                 name: "".into(),
                 tag,
             };
-            if let Ok(bytes) = horizon_world::nbt::write_named(
-                &named,
-                horizon_world::nbt::Limits::saved(),
-            ) {
+            if let Ok(bytes) =
+                horizon_world::nbt::write_named(&named, horizon_world::nbt::Limits::saved())
+            {
                 item.component_blob = Some(bytes);
             }
         }
@@ -2106,20 +2160,17 @@ impl Game<'_> {
         item: &quill_api::item::ItemStack,
     ) -> Option<horizon_client::items::ItemStack> {
         let name = self.pack.item_renderer.item_name(item.item_id)?;
-        if let Some(blob) = &item.component_blob {
-            if let Ok((named, _)) = horizon_world::nbt::read_named(
-                blob,
-                horizon_world::nbt::Limits::saved(),
-            ) {
-                let (damage, extra) =
-                    horizon_client::item_data::decode_components(Some(&named.tag));
-                return Some(horizon_client::items::ItemStack {
-                    item: name.into(),
-                    count: item.count.max(1) as u32,
-                    damage,
-                    extra,
-                });
-            }
+        if let Some(blob) = &item.component_blob
+            && let Ok((named, _)) =
+                horizon_world::nbt::read_named(blob, horizon_world::nbt::Limits::saved())
+        {
+            let (damage, extra) = horizon_client::item_data::decode_components(Some(&named.tag));
+            return Some(horizon_client::items::ItemStack {
+                item: name.into(),
+                count: item.count.max(1) as u32,
+                damage,
+                extra,
+            });
         }
         Some(horizon_client::items::ItemStack::new(
             name,
@@ -2176,9 +2227,7 @@ fn convert_item(item: &quill_api::ItemStack) -> horizon_protocol::item::Stack {
     if let Some(data) = &item.custom_data {
         stack.added.push((
             horizon_protocol::item::component::CUSTOM_DATA,
-            horizon_protocol::item::Component::Nbt(
-                horizon_client::lan::data::component_nbt(data),
-            ),
+            horizon_protocol::item::Component::Nbt(horizon_client::lan::data::component_nbt(data)),
         ));
     }
     stack

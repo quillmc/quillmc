@@ -24,12 +24,8 @@ unsafe extern "C" {
     fn quill_get_event_name(buf_ptr: *mut u8, max_len: i32) -> i32;
     fn quill_get_event_payload(buf_ptr: *mut u8, max_len: i32) -> i32;
     fn quill_get_typed_arg(index: i32, buf_ptr: *mut u8, max_len: i32) -> i32;
-    fn quill_event_get_str(
-        key_ptr: *const u8,
-        key_len: i32,
-        out_ptr: *mut u8,
-        max_len: i32,
-    ) -> i32;
+    fn quill_event_get_str(key_ptr: *const u8, key_len: i32, out_ptr: *mut u8, max_len: i32)
+    -> i32;
     fn quill_event_set_str(key_ptr: *const u8, key_len: i32, val_ptr: *const u8, val_len: i32);
     fn quill_event_get_i64(key_ptr: *const u8, key_len: i32) -> i64;
     fn quill_event_set_i64(key_ptr: *const u8, key_len: i32, value: i64);

@@ -41,7 +41,14 @@ impl MapCanvas {
         self.buffer.fill(color);
     }
 
-    pub fn draw_rect(&mut self, start_x: usize, start_y: usize, width: usize, height: usize, color: u8) {
+    pub fn draw_rect(
+        &mut self,
+        start_x: usize,
+        start_y: usize,
+        width: usize,
+        height: usize,
+        color: u8,
+    ) {
         let max_x = (start_x + width).min(128);
         let max_y = (start_y + height).min(128);
         for y in start_y..max_y {

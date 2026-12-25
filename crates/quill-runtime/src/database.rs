@@ -34,24 +34,26 @@ impl PluginDatabase {
     }
 
     fn file_path(&self, plugin: &str, table: &str) -> PathBuf {
-        self.base_dir.join(safe_component(plugin)).join(format!("{}.db", safe_component(table)))
+        self.base_dir
+            .join(safe_component(plugin))
+            .join(format!("{}.db", safe_component(table)))
     }
 
     fn load_table_if_needed(&self, plugin: &str, table: &str) {
         let key = (plugin.to_string(), table.to_string());
         let mut tables = self.tables.lock().unwrap();
-        if !tables.contains_key(&key) {
+        tables.entry(key).or_insert_with(|| {
             let path = self.file_path(plugin, table);
-            let loaded = if path.exists() {
+
+            if path.exists() {
                 fs::read_to_string(&path)
                     .ok()
                     .and_then(|s| serde_json::from_str::<DbTable>(&s).ok())
                     .unwrap_or_default()
             } else {
                 DbTable::default()
-            };
-            tables.insert(key, loaded);
-        }
+            }
+        });
     }
 
     pub fn upsert(&self, plugin: &str, table: &str, row_key: &str, value: &str) {
@@ -144,11 +146,14 @@ impl PluginDatabase {
                     return Err("Missing table name".to_string());
                 };
                 let table = table.trim_matches(|c| c == ';' || c == '`' || c == '"');
-                let key = if let Some(where_idx) = tokens.iter().position(|t| t.eq_ignore_ascii_case("WHERE")) {
-                    if let Some(key_idx) = tokens.iter().position(|t| t.eq_ignore_ascii_case("KEY")) {
-                        tokens.get(key_idx + 2).map(|k| {
-                            k.trim_matches(|c| c == ';' || c == '\'' || c == '"')
-                        })
+                let key = if let Some(where_idx) =
+                    tokens.iter().position(|t| t.eq_ignore_ascii_case("WHERE"))
+                {
+                    if let Some(key_idx) = tokens.iter().position(|t| t.eq_ignore_ascii_case("KEY"))
+                    {
+                        tokens
+                            .get(key_idx + 2)
+                            .map(|k| k.trim_matches(|c| c == ';' || c == '\'' || c == '"'))
                     } else {
                         tokens
                             .iter()
@@ -168,12 +173,17 @@ impl PluginDatabase {
             }
             "INSERT" => {
                 // INSERT INTO <table> KEY <k> VALUE <v...>
-                if tokens.len() < 6 || tokens[1].to_uppercase() != "INTO" || tokens[3].to_uppercase() != "KEY" || tokens[5].to_uppercase() != "VALUE" {
+                if tokens.len() < 6
+                    || tokens[1].to_uppercase() != "INTO"
+                    || tokens[3].to_uppercase() != "KEY"
+                    || tokens[5].to_uppercase() != "VALUE"
+                {
                     return Err("Syntax: INSERT INTO <table> KEY <k> VALUE <v>".to_string());
                 }
                 let table = tokens[2].trim_matches(|c| c == ';' || c == '`' || c == '"');
                 let key = tokens[4].trim_matches(|c| c == ';' || c == '\'' || c == '"');
-                let value_idx = find_ci(sql, "VALUE ").ok_or_else(|| "Missing VALUE".to_string())? + 6;
+                let value_idx =
+                    find_ci(sql, "VALUE ").ok_or_else(|| "Missing VALUE".to_string())? + 6;
                 let value = &sql[value_idx..];
                 self.upsert(plugin, table, key, value);
                 Ok(1)
@@ -196,11 +206,15 @@ impl PluginDatabase {
                     let set_idx = tokens
                         .iter()
                         .position(|t| t.eq_ignore_ascii_case("SET"))
-                        .ok_or_else(|| "Syntax: UPDATE <table> SET <v> WHERE KEY = <k>".to_string())?;
+                        .ok_or_else(|| {
+                            "Syntax: UPDATE <table> SET <v> WHERE KEY = <k>".to_string()
+                        })?;
                     let where_idx = tokens
                         .iter()
                         .position(|t| t.eq_ignore_ascii_case("WHERE"))
-                        .ok_or_else(|| "Syntax: UPDATE <table> SET <v> WHERE KEY = <k>".to_string())?;
+                        .ok_or_else(|| {
+                            "Syntax: UPDATE <table> SET <v> WHERE KEY = <k>".to_string()
+                        })?;
                     if tokens.len() < where_idx + 2 {
                         return Err("Syntax: UPDATE <table> SET <v> WHERE KEY = <k>".to_string());
                     }
@@ -219,7 +233,10 @@ impl PluginDatabase {
             }
             "DELETE" => {
                 // DELETE FROM <table> WHERE KEY = <k>
-                if tokens.len() < 7 || tokens[1].to_uppercase() != "FROM" || tokens[3].to_uppercase() != "WHERE" {
+                if tokens.len() < 7
+                    || tokens[1].to_uppercase() != "FROM"
+                    || tokens[3].to_uppercase() != "WHERE"
+                {
                     return Err("Syntax: DELETE FROM <table> WHERE KEY = <k>".to_string());
                 }
                 let table = tokens[2].trim_matches(|c| c == ';' || c == '`' || c == '"');

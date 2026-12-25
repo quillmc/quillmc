@@ -56,8 +56,10 @@ impl Game<'_> {
         // their client never sends the break.
         if self.res.behaviours().is_air(state)
             || (!self.creative
-                && quill_runtime::custom_block_hardness_at(pos, self.res.facts().get(state).hardness)
-                    < 0.0)
+                && quill_runtime::custom_block_hardness_at(
+                    pos,
+                    self.res.facts().get(state).hardness,
+                ) < 0.0)
         {
             return false;
         }

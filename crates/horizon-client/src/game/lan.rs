@@ -2109,11 +2109,14 @@ impl Game<'_> {
                 }
                 HostEvent::Joined(conn) => {
                     // The mods may refuse the login before the player is placed.
-                    if let Some((uuid, name, permission, address)) = host
-                        .hub
-                        .guest(conn)
-                        .map(|g| (g.uuid, g.name.clone(), g.permission, g.address.ip().to_string()))
-                    {
+                    if let Some((uuid, name, permission, address)) = host.hub.guest(conn).map(|g| {
+                        (
+                            g.uuid,
+                            g.name.clone(),
+                            g.permission,
+                            g.address.ip().to_string(),
+                        )
+                    }) {
                         let mut cancel = false;
                         let mut reason = None;
                         self.native_login_permission = Some((uuid, permission));
@@ -2131,7 +2134,8 @@ impl Game<'_> {
                             );
                             if quill_cancel {
                                 let comp = quill_api::Component::smart_parse(&quill_kick_msg);
-                                let nbt = horizon_client::lan::data::component_nbt(&comp.to_json_value());
+                                let nbt =
+                                    horizon_client::lan::data::component_nbt(&comp.to_json_value());
                                 host.hub.kick(conn, nbt);
                                 continue;
                             }

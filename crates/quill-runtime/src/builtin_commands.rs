@@ -7,10 +7,17 @@ pub const PREFIX: &str = "<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dar
 
 fn format_plugins_and_scripts() -> (String, String) {
     let active = crate::manager::cached_plugin_infos();
-    let (active_scripts, active_wasm): (Vec<_>, Vec<_>) = active.into_iter().partition(|p| p.is_script);
+    let (active_scripts, active_wasm): (Vec<_>, Vec<_>) =
+        active.into_iter().partition(|p| p.is_script);
 
-    let active_wasm_names: HashSet<String> = active_wasm.iter().map(|p| p.name.to_ascii_lowercase()).collect();
-    let active_script_names: HashSet<String> = active_scripts.iter().map(|p| p.name.to_ascii_lowercase()).collect();
+    let active_wasm_names: HashSet<String> = active_wasm
+        .iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
+    let active_script_names: HashSet<String> = active_scripts
+        .iter()
+        .map(|p| p.name.to_ascii_lowercase())
+        .collect();
 
     // Check disk for unloaded WASM plugins
     let mut all_wasm = Vec::new();
@@ -20,16 +27,15 @@ fn format_plugins_and_scripts() -> (String, String) {
     if let Ok(entries) = std::fs::read_dir(crate::wasm::DEFAULT_PLUGINS_DIR) {
         for e in entries.flatten() {
             let path = e.path();
-            if path.extension().and_then(|s| s.to_str()) == Some("wasm") {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if !active_wasm_names.contains(&stem.to_ascii_lowercase()) {
-                        all_wasm.push((stem.to_string(), false));
-                    }
-                }
+            if path.extension().and_then(|s| s.to_str()) == Some("wasm")
+                && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                && !active_wasm_names.contains(&stem.to_ascii_lowercase())
+            {
+                all_wasm.push((stem.to_string(), false));
             }
         }
     }
-    all_wasm.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    all_wasm.sort_by_key(|a| a.0.to_ascii_lowercase());
 
     // Check disk for unloaded Lua scripts (standalone and directory scripts)
     let mut all_scripts = Vec::new();
@@ -40,21 +46,21 @@ fn format_plugins_and_scripts() -> (String, String) {
         for e in entries.flatten() {
             let path = e.path();
             if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("lua") {
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    if !active_script_names.contains(&stem.to_ascii_lowercase()) {
-                        all_scripts.push((stem.to_string(), false));
-                    }
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+                    && !active_script_names.contains(&stem.to_ascii_lowercase())
+                {
+                    all_scripts.push((stem.to_string(), false));
                 }
-            } else if path.is_dir() && (path.join("init.lua").is_file() || path.join("main.lua").is_file()) {
-                if let Some(stem) = path.file_name().and_then(|s| s.to_str()) {
-                    if !active_script_names.contains(&stem.to_ascii_lowercase()) {
-                        all_scripts.push((stem.to_string(), false));
-                    }
-                }
+            } else if path.is_dir()
+                && (path.join("init.lua").is_file() || path.join("main.lua").is_file())
+                && let Some(stem) = path.file_name().and_then(|s| s.to_str())
+                && !active_script_names.contains(&stem.to_ascii_lowercase())
+            {
+                all_scripts.push((stem.to_string(), false));
             }
         }
     }
-    all_scripts.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    all_scripts.sort_by_key(|a| a.0.to_ascii_lowercase());
 
     let wasm_count = active_wasm.len();
     let wasm_str = if all_wasm.is_empty() {
@@ -80,7 +86,11 @@ fn format_plugins_and_scripts() -> (String, String) {
         all_scripts
             .into_iter()
             .map(|(name, is_active)| {
-                let display_name = if name.ends_with(".lua") { name } else { format!("{name}.lua") };
+                let display_name = if name.ends_with(".lua") {
+                    name
+                } else {
+                    format!("{name}.lua")
+                };
                 if is_active {
                     format!("<green>{display_name}</green>")
                 } else {
@@ -91,8 +101,12 @@ fn format_plugins_and_scripts() -> (String, String) {
             .join("<dark_gray>, </dark_gray>")
     };
 
-    let wasm_line = format!("<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray>- <b><gradient:#F66D2B:#FF8945>ⓘ</gradient></b> <white>Plugins ({wasm_count}): {wasm_str}");
-    let script_line = format!("<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray>- <b><gradient:#F66D2B:#FF8945>ⓘ</gradient></b> <white>Scripts ({script_count}): {script_str}");
+    let wasm_line = format!(
+        "<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray>- <b><gradient:#F66D2B:#FF8945>ⓘ</gradient></b> <white>Plugins ({wasm_count}): {wasm_str}"
+    );
+    let script_line = format!(
+        "<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray>- <b><gradient:#F66D2B:#FF8945>ⓘ</gradient></b> <white>Scripts ({script_count}): {script_str}"
+    );
 
     (wasm_line, script_line)
 }
@@ -110,8 +124,12 @@ impl Command for QuillCommand {
 
     fn execute(&self, _sender: &CommandSender, _args: &[&str], replies: &mut Vec<String>) -> bool {
         const BUILD_TIME: &str = env!("QUILL_BUILD_TIME");
-        replies.push(format!("{PREFIX}<white>Running on <gradient:#F66D2B:#FF8945>QuillMC</gradient>"));
-        replies.push(format!("<gray>QuillMC 26.3 <dark_gray>(build v1.0.0-{BUILD_TIME})</dark_gray>"));
+        replies.push(format!(
+            "{PREFIX}<white>Running on <gradient:#F66D2B:#FF8945>QuillMC</gradient>"
+        ));
+        replies.push(format!(
+            "<gray>QuillMC 26.3 <dark_gray>(build v1.0.0-{BUILD_TIME})</dark_gray>"
+        ));
         replies.push("<reset>".to_string());
         replies.push("<white>Download it at <yellow>https://quillmc.eu</white>".to_string());
         true
@@ -160,9 +178,17 @@ impl Command for PluginCommand {
         if args.is_empty() {
             replies.push("<dark_gray><st>        </st></dark_gray> <b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray><st>        </st></dark_gray>".to_string());
             replies.push("<reset>".to_string());
-            replies.push("<dark_gray>- <white>/plugin load (plugin/script)</white></dark_gray>".to_string());
-            replies.push("<dark_gray>- <white>/plugin unload (plugin/script)</white></dark_gray>".to_string());
-            replies.push("<dark_gray>- <white>/plugin reload (plugin/script)</white></dark_gray>".to_string());
+            replies.push(
+                "<dark_gray>- <white>/plugin load (plugin/script)</white></dark_gray>".to_string(),
+            );
+            replies.push(
+                "<dark_gray>- <white>/plugin unload (plugin/script)</white></dark_gray>"
+                    .to_string(),
+            );
+            replies.push(
+                "<dark_gray>- <white>/plugin reload (plugin/script)</white></dark_gray>"
+                    .to_string(),
+            );
             replies.push("<dark_gray>- <white>/plugin list</white></dark_gray>".to_string());
             replies.push("<reset>".to_string());
             return true;
@@ -177,13 +203,17 @@ impl Command for PluginCommand {
             }
             "load" => {
                 if args.len() < 2 {
-                    replies.push(format!("{PREFIX}<red>Specify target: /plugin load (plugin/script)</red>"));
+                    replies.push(format!(
+                        "{PREFIX}<red>Specify target: /plugin load (plugin/script)</red>"
+                    ));
                     return true;
                 }
                 let target = args[1];
                 match crate::manager::load_plugin(target) {
                     Ok(loaded_name) => {
-                        replies.push(format!("{PREFIX}<green>Successfully loaded {loaded_name}!</green>"));
+                        replies.push(format!(
+                            "{PREFIX}<green>Successfully loaded {loaded_name}!</green>"
+                        ));
                     }
                     Err(e) => {
                         replies.push(format!("{PREFIX}<red>Failed to load '{target}': {e}</red>"));
@@ -193,14 +223,20 @@ impl Command for PluginCommand {
             }
             "unload" => {
                 if args.len() < 2 {
-                    replies.push(format!("{PREFIX}<red>Specify target: /plugin unload (plugin/script)</red>"));
+                    replies.push(format!(
+                        "{PREFIX}<red>Specify target: /plugin unload (plugin/script)</red>"
+                    ));
                     return true;
                 }
                 let target = args[1];
                 if crate::manager::unload_plugin(target) {
-                    replies.push(format!("{PREFIX}<green>Successfully unloaded '{target}'.</green>"));
+                    replies.push(format!(
+                        "{PREFIX}<green>Successfully unloaded '{target}'.</green>"
+                    ));
                 } else {
-                    replies.push(format!("{PREFIX}<red>Plugin or script '{target}' is not loaded.</red>"));
+                    replies.push(format!(
+                        "{PREFIX}<red>Plugin or script '{target}' is not loaded.</red>"
+                    ));
                 }
                 true
             }
@@ -209,16 +245,24 @@ impl Command for PluginCommand {
                     let target = args[1];
                     match crate::manager::load_plugin(target) {
                         Ok(reloaded_name) => {
-                            replies.push(format!("{PREFIX}<green>Successfully reloaded {reloaded_name}!</green>"));
+                            replies.push(format!(
+                                "{PREFIX}<green>Successfully reloaded {reloaded_name}!</green>"
+                            ));
                         }
                         Err(e) => {
-                            replies.push(format!("{PREFIX}<red>Failed to reload '{target}': {e}</red>"));
+                            replies.push(format!(
+                                "{PREFIX}<red>Failed to reload '{target}': {e}</red>"
+                            ));
                         }
                     }
                 } else {
-                    replies.push(format!("{PREFIX}<yellow>Reloading all plugins and scripts...</yellow>"));
+                    replies.push(format!(
+                        "{PREFIX}<yellow>Reloading all plugins and scripts...</yellow>"
+                    ));
                     let (scripts, total) = crate::manager::reload_all();
-                    replies.push(format!("{PREFIX}<green>Reload complete! ({total} total, {scripts} scripts)</green>"));
+                    replies.push(format!(
+                        "{PREFIX}<green>Reload complete! ({total} total, {scripts} scripts)</green>"
+                    ));
                 }
                 true
             }
@@ -231,7 +275,12 @@ impl Command for PluginCommand {
 
     fn tab_complete(&self, _sender: &CommandSender, args: &[&str]) -> Vec<String> {
         if args.is_empty() {
-            return vec!["list".into(), "load".into(), "unload".into(), "reload".into()];
+            return vec![
+                "list".into(),
+                "load".into(),
+                "unload".into(),
+                "reload".into(),
+            ];
         }
         if args.len() == 1 {
             let prefix = args[0].to_ascii_lowercase();
@@ -250,30 +299,30 @@ impl Command for PluginCommand {
                     if let Ok(entries) = std::fs::read_dir("scripts") {
                         for e in entries.flatten() {
                             let p = e.path();
-                            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("lua") {
-                                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                                    if stem.to_ascii_lowercase().starts_with(&prefix) {
-                                        files.push(stem.to_string());
-                                    }
+                            if p.is_file() && p.extension().and_then(|s| s.to_str()) == Some("lua")
+                            {
+                                if let Some(stem) = p.file_stem().and_then(|s| s.to_str())
+                                    && stem.to_ascii_lowercase().starts_with(&prefix)
+                                {
+                                    files.push(stem.to_string());
                                 }
-                            } else if p.is_dir() && (p.join("init.lua").is_file() || p.join("main.lua").is_file()) {
-                                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                                    if name.to_ascii_lowercase().starts_with(&prefix) {
-                                        files.push(name.to_string());
-                                    }
-                                }
+                            } else if p.is_dir()
+                                && (p.join("init.lua").is_file() || p.join("main.lua").is_file())
+                                && let Some(name) = p.file_name().and_then(|s| s.to_str())
+                                && name.to_ascii_lowercase().starts_with(&prefix)
+                            {
+                                files.push(name.to_string());
                             }
                         }
                     }
                     if let Ok(entries) = std::fs::read_dir(crate::wasm::DEFAULT_PLUGINS_DIR) {
                         for e in entries.flatten() {
                             let p = e.path();
-                            if p.extension().and_then(|s| s.to_str()) == Some("wasm") {
-                                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
-                                    if name.to_ascii_lowercase().starts_with(&prefix) {
-                                        files.push(name.to_string());
-                                    }
-                                }
+                            if p.extension().and_then(|s| s.to_str()) == Some("wasm")
+                                && let Some(name) = p.file_name().and_then(|s| s.to_str())
+                                && name.to_ascii_lowercase().starts_with(&prefix)
+                            {
+                                files.push(name.to_string());
                             }
                         }
                     }

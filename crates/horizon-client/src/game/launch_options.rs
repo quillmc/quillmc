@@ -103,15 +103,20 @@ impl Options {
     pub(super) fn read() -> Result<Option<Self>> {
         let is_server_bin = std::env::current_exe()
             .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().contains("server")))
+            .and_then(|p| {
+                p.file_name()
+                    .map(|n| n.to_string_lossy().contains("server"))
+            })
             .unwrap_or(false);
         let mut cli_args: Vec<String> = std::env::args().skip(1).collect();
-        let is_help = cli_args.iter().any(|a| a == "--help" || a == "-h" || a == "--launch-api");
+        let is_help = cli_args
+            .iter()
+            .any(|a| a == "--help" || a == "-h" || a == "--launch-api");
         if is_server_bin && !is_help && !cli_args.iter().any(|a| a == "--dedicated") {
             cli_args.push("--dedicated".into());
         }
-        let Some(mut o) = Self::parse(cli_args.into_iter())
-            .map_err(|e| launch_api::UsageError(e.to_string()))?
+        let Some(mut o) =
+            Self::parse(cli_args.into_iter()).map_err(|e| launch_api::UsageError(e.to_string()))?
         else {
             return Ok(None);
         };
@@ -198,7 +203,9 @@ impl Options {
             || std::env::args().any(|a| a == "--force-download");
 
         if force_download {
-            eprintln!("[QuillMC] Force download requested (--force-download / QUILL_FORCE_DOWNLOAD=1)");
+            eprintln!(
+                "[QuillMC] Force download requested (--force-download / QUILL_FORCE_DOWNLOAD=1)"
+            );
             if let Ok(cwd) = std::env::current_dir() {
                 let local_r = cwd.join("resources");
                 if local_r.is_symlink() || local_r.exists() {
@@ -221,12 +228,12 @@ impl Options {
         }
 
         // 2. Executable parent ./resources
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                let r = parent.join("resources");
-                if r.join("horizon-resources.json").is_file() {
-                    return r;
-                }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            let r = parent.join("resources");
+            if r.join("horizon-resources.json").is_file() {
+                return r;
             }
         }
 
@@ -254,27 +261,27 @@ impl Options {
         }
 
         // 4. Search ancestors of current_exe
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(parent) = exe.parent() {
-                for ancestor in parent.ancestors().take(5) {
-                    for sub in [
-                        "quill-dist/resources",
-                        "resources",
-                        "quill/resources",
-                        "quill-teszt/resources",
-                        ".local/horizon-client/26.3",
-                    ] {
-                        let r = ancestor.join(sub);
-                        if r.join("horizon-resources.json").is_file() {
-                            if let Ok(cwd) = std::env::current_dir() {
-                                let local_r = cwd.join("resources");
-                                if !local_r.exists() {
-                                    #[cfg(unix)]
-                                    let _ = std::os::unix::fs::symlink(&r, &local_r);
-                                }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(parent) = exe.parent()
+        {
+            for ancestor in parent.ancestors().take(5) {
+                for sub in [
+                    "quill-dist/resources",
+                    "resources",
+                    "quill/resources",
+                    "quill-teszt/resources",
+                    ".local/horizon-client/26.3",
+                ] {
+                    let r = ancestor.join(sub);
+                    if r.join("horizon-resources.json").is_file() {
+                        if let Ok(cwd) = std::env::current_dir() {
+                            let local_r = cwd.join("resources");
+                            if !local_r.exists() {
+                                #[cfg(unix)]
+                                let _ = std::os::unix::fs::symlink(&r, &local_r);
                             }
-                            return r;
                         }
+                        return r;
                     }
                 }
             }
@@ -285,7 +292,9 @@ impl Options {
             let home_p = PathBuf::from(home);
             for p in [
                 home_p.join(".local/share/quill/resources"),
-                home_p.join(".local/share/horizon-client").join(horizon_core::VANILLA_VERSION),
+                home_p
+                    .join(".local/share/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION),
             ] {
                 if p.join("horizon-resources.json").is_file() {
                     if let Ok(cwd) = std::env::current_dir() {
@@ -301,7 +310,10 @@ impl Options {
             let versions = home_p.join(".local/share/horizon-launcher/versions");
             if let Ok(entries) = std::fs::read_dir(&versions) {
                 for entry in entries.flatten() {
-                    let r = entry.path().join(".local/horizon-client").join(horizon_core::VANILLA_VERSION);
+                    let r = entry
+                        .path()
+                        .join(".local/horizon-client")
+                        .join(horizon_core::VANILLA_VERSION);
                     if r.join("horizon-resources.json").is_file() {
                         if let Ok(cwd) = std::env::current_dir() {
                             let local_r = cwd.join("resources");
@@ -332,26 +344,24 @@ impl Options {
         "https://raw.githubusercontent.com/quillmc/quillmc/main/resources-mirror.txt";
 
     /// Fallback direct mirror URL if GitHub manifest is unreachable.
-    pub const FALLBACK_MIRROR_URL: &str =
-        "https://huggingface.co/datasets/resokrisz/quillmc-resources/resolve/main/quillmc-resources-26.3.tar.gz";
+    pub const FALLBACK_MIRROR_URL: &str = "https://huggingface.co/datasets/resokrisz/quillmc-resources/resolve/main/quillmc-resources-26.3.tar.gz";
 
     /// Resolves the active resources download URL (checks env, then GitHub manifest, then fallback).
     pub(super) fn resolve_resource_url() -> String {
-        if let Ok(url) = std::env::var("QUILL_RESOURCE_URL") {
-            if !url.trim().is_empty() {
-                return url.trim().to_string();
-            }
+        if let Ok(url) = std::env::var("QUILL_RESOURCE_URL")
+            && !url.trim().is_empty()
+        {
+            return url.trim().to_string();
         }
 
         // Fetch dynamic pointer from GitHub
-        if let Ok(response) = ureq::get(Self::MIRROR_MANIFEST_URL).call() {
-            if response.status() == 200 {
-                if let Ok(text) = response.into_string() {
-                    let first_line = text.lines().next().unwrap_or("").trim();
-                    if first_line.starts_with("http://") || first_line.starts_with("https://") {
-                        return first_line.to_string();
-                    }
-                }
+        if let Ok(response) = ureq::get(Self::MIRROR_MANIFEST_URL).call()
+            && response.status() == 200
+            && let Ok(text) = response.into_string()
+        {
+            let first_line = text.lines().next().unwrap_or("").trim();
+            if first_line.starts_with("http://") || first_line.starts_with("https://") {
+                return first_line.to_string();
             }
         }
 
@@ -359,7 +369,9 @@ impl Options {
     }
 
     /// Automatically downloads and unpacks the 68 MB resources tar.gz from the configured mirror.
-    pub(super) fn download_resources(cwd: &std::path::Path) -> std::result::Result<PathBuf, String> {
+    pub(super) fn download_resources(
+        cwd: &std::path::Path,
+    ) -> std::result::Result<PathBuf, String> {
         let url = Self::resolve_resource_url();
         eprintln!("[QuillMC] Game resources missing.");
         eprintln!("[QuillMC] Downloading Minecraft 26.3 resources package...");

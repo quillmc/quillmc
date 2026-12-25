@@ -186,11 +186,7 @@ mod tests {
 
     #[test]
     fn test_shapeless_recipe_matching() {
-        let recipe = ShapelessRecipe::new(
-            "custom_bread",
-            ItemStack::new(600, 1),
-            vec![1, 2, 3],
-        );
+        let recipe = ShapelessRecipe::new("custom_bread", ItemStack::new(600, 1), vec![1, 2, 3]);
         assert!(recipe.matches(&[3, 0, 1, 2, 0, 0, 0, 0, 0]));
         assert!(!recipe.matches(&[3, 0, 1, 99, 0, 0, 0, 0, 0]));
     }

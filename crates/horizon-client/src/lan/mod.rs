@@ -609,10 +609,7 @@ impl Shared {
         let mut max_players = self.max_players();
         quill_runtime::on_server_list_ping(&mut motd, &mut max_players, count);
         let mut players = vec![
-            (
-                "max".to_owned(),
-                Json::Number(max_players.to_string()),
-            ),
+            ("max".to_owned(), Json::Number(max_players.to_string())),
             ("online".to_owned(), Json::Number(count.to_string())),
         ];
         if !self.hide_online_players() && !online.is_empty() {

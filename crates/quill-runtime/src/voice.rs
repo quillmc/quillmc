@@ -2,7 +2,10 @@
 
 use std::collections::HashMap;
 use std::net::{SocketAddr, UdpSocket};
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::thread::{self, JoinHandle};
 
 /// 3D player position for spatial distance routing.
@@ -71,10 +74,10 @@ impl VoiceServer {
             if uuid == sender_uuid {
                 continue;
             }
-            if sender_pos.distance_squared(&target_pos) <= self.max_distance_sq {
-                if clients.contains_key(&uuid) {
-                    recipients.push(uuid);
-                }
+            if sender_pos.distance_squared(&target_pos) <= self.max_distance_sq
+                && clients.contains_key(&uuid)
+            {
+                recipients.push(uuid);
             }
         }
         recipients
@@ -109,10 +112,10 @@ impl VoiceServer {
                                 if target_uuid == uuid {
                                     continue;
                                 }
-                                if sender_pos.distance_squared(&target_pos) <= max_distance_sq {
-                                    if let Some(&target_addr) = client_lock.get(&target_uuid) {
-                                        let _ = socket.send_to(&buf[..len], target_addr);
-                                    }
+                                if sender_pos.distance_squared(&target_pos) <= max_distance_sq
+                                    && let Some(&target_addr) = client_lock.get(&target_uuid)
+                                {
+                                    let _ = socket.send_to(&buf[..len], target_addr);
                                 }
                             }
                         }
@@ -155,7 +158,7 @@ mod tests {
         server.register_client(3, addr3);
 
         server.update_player_position(1, 0.0, 64.0, 0.0);
-        server.update_player_position(2, 5.0, 64.0, 0.0);   // 5 blocks away (in range)
+        server.update_player_position(2, 5.0, 64.0, 0.0); // 5 blocks away (in range)
         server.update_player_position(3, 100.0, 64.0, 0.0); // 100 blocks away (out of range)
 
         let recipients = server.route_audio_frame(1, &[0xDE, 0xAD, 0xBE, 0xEF]);

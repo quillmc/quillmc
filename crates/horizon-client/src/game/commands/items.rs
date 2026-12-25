@@ -783,25 +783,26 @@ impl Game<'_> {
                 alias_parts.push(format!("minecraft:custom_model_data={cmd}"));
             }
         }
-        let combined_components: Option<String> = match (components.as_deref(), alias_parts.is_empty()) {
-            (Some(orig), true) => Some(orig.to_string()),
-            (Some(orig), false) => {
-                let inner = orig
-                    .trim()
-                    .strip_prefix('[')
-                    .and_then(|t| t.strip_suffix(']'))
-                    .unwrap_or(orig)
-                    .trim();
-                let alias_text = alias_parts.join(",");
-                Some(if inner.is_empty() {
-                    format!("[{alias_text}]")
-                } else {
-                    format!("[{inner},{alias_text}]")
-                })
-            }
-            (None, false) => Some(format!("[{}]", alias_parts.join(","))),
-            (None, true) => None,
-        };
+        let combined_components: Option<String> =
+            match (components.as_deref(), alias_parts.is_empty()) {
+                (Some(orig), true) => Some(orig.to_string()),
+                (Some(orig), false) => {
+                    let inner = orig
+                        .trim()
+                        .strip_prefix('[')
+                        .and_then(|t| t.strip_suffix(']'))
+                        .unwrap_or(orig)
+                        .trim();
+                    let alias_text = alias_parts.join(",");
+                    Some(if inner.is_empty() {
+                        format!("[{alias_text}]")
+                    } else {
+                        format!("[{inner},{alias_text}]")
+                    })
+                }
+                (None, false) => Some(format!("[{}]", alias_parts.join(","))),
+                (None, true) => None,
+            };
         let (damage, extra) = match combined_components
             .as_deref()
             .map(horizon_client::item_data::command_components)

@@ -1096,9 +1096,7 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_block_fade(self, mod_api::mods(), dimension, pos, from, to, cancel);
-        if !*cancel
-            && quill_runtime::on_block_fade([pos.x, pos.y, pos.z], to.0 as i32)
-        {
+        if !*cancel && quill_runtime::on_block_fade([pos.x, pos.y, pos.z], to.0 as i32) {
             *cancel = true;
         }
     }
@@ -1116,9 +1114,7 @@ impl GameLevel<'_> {
         cancel: &mut bool,
     ) {
         mod_api::dispatch_block_form(self, mod_api::mods(), dimension, pos, from, to, cancel);
-        if !*cancel
-            && quill_runtime::on_block_form([pos.x, pos.y, pos.z], to.0 as i32)
-        {
+        if !*cancel && quill_runtime::on_block_form([pos.x, pos.y, pos.z], to.0 as i32) {
             *cancel = true;
         }
     }
@@ -1173,11 +1169,7 @@ impl GameLevel<'_> {
     ) {
         mod_api::dispatch_block_spread(self, mod_api::mods(), dimension, kind, from, to, canceled);
         if !*canceled
-            && quill_runtime::on_block_spread(
-                [from.x, from.y, from.z],
-                [to.x, to.y, to.z],
-                kind,
-            )
+            && quill_runtime::on_block_spread([from.x, from.y, from.z], [to.x, to.y, to.z], kind)
         {
             *canceled = true;
         }
@@ -3332,10 +3324,7 @@ impl Game<'_> {
     /// its block changes. API 17.
     pub(super) fn native_block_entity_tick(&mut self, pos: [i32; 3], entity: &mut ModBlockEntity) {
         mod_api::dispatch_block_entity_tick(self, mod_api::mods(), pos, entity);
-        quill_runtime::on_raw_event(
-            "BlockEntityTick",
-            serde_json::json!({ "pos": pos }),
-        );
+        quill_runtime::on_raw_event("BlockEntityTick", serde_json::json!({ "pos": pos }));
     }
     /// A consumable's effect of a mod's own kind: the item's `on_consume_effects`
     /// entry is of a type in a namespace of its own, and the loader kept it
@@ -3362,10 +3351,7 @@ impl Game<'_> {
         tag: &mut Option<Compound>,
     ) {
         mod_api::dispatch_block_entity_update_tag(mod_api::mods(), pos, entity, tag);
-        quill_runtime::on_raw_event(
-            "BlockEntityUpdateTag",
-            serde_json::json!({ "pos": pos }),
-        );
+        quill_runtime::on_raw_event("BlockEntityUpdateTag", serde_json::json!({ "pos": pos }));
     }
     /// May `stack` go into slot `slot` of the mod block entity at `pos`
     /// (`entity`, read only), put in through `face` (none when no face is
@@ -4501,7 +4487,8 @@ impl Game<'_> {
             cancel,
         );
         if !*cancel {
-            let mut arr: [String; 4] = std::array::from_fn(|i| lines.get(i).cloned().unwrap_or_default());
+            let mut arr: [String; 4] =
+                std::array::from_fn(|i| lines.get(i).cloned().unwrap_or_default());
             if quill_runtime::on_sign_change(player, name, pos, &mut arr, front) {
                 *cancel = true;
             } else {
@@ -6030,10 +6017,7 @@ impl Game<'_> {
     /// 227.
     pub(super) fn native_furnace_burn(&self, pos: [i32; 3], fuel: &str) {
         mod_api::dispatch_furnace_burn(self, mod_api::mods(), pos, fuel);
-        let _ = quill_runtime::on_furnace_burn(
-            pos,
-            self.pack.item_renderer.item_id(fuel),
-        );
+        let _ = quill_runtime::on_furnace_burn(pos, self.pack.item_renderer.item_id(fuel));
     }
     /// A furnace finished smelting `item` into `result` at `pos`. Server-side.
     /// 229.
@@ -6845,15 +6829,7 @@ impl Game<'_> {
             to,
             cancel,
         );
-        if !*cancel
-            && quill_runtime::on_entity_change_block(
-                entity as i32,
-                None,
-                pos,
-                from,
-                to,
-            )
-        {
+        if !*cancel && quill_runtime::on_entity_change_block(entity as i32, None, pos, from, to) {
             *cancel = true;
         }
     }
@@ -7848,7 +7824,8 @@ impl Game<'_> {
             target_mob,
             cancel,
         );
-        if !*cancel && quill_runtime::on_entity_target(entity as i32, target_mob.map(|m| m as i32)) {
+        if !*cancel && quill_runtime::on_entity_target(entity as i32, target_mob.map(|m| m as i32))
+        {
             *cancel = true;
         }
     }
@@ -9655,7 +9632,10 @@ impl Game<'_> {
             if !*canceled && quill_runtime::on_entity_combust(entity) {
                 *canceled = true;
             }
-            if causing > 0 && !*canceled && quill_runtime::on_entity_combust_by_entity(entity, causing) {
+            if causing > 0
+                && !*canceled
+                && quill_runtime::on_entity_combust_by_entity(entity, causing)
+            {
                 *canceled = true;
             }
             quill_runtime::on_raw_event(
@@ -11096,10 +11076,7 @@ impl Game<'_> {
         if let Some(log) = self.world.block_log.as_mut() {
             log.push((pos[0], pos[1], pos[2]));
         }
-        quill_runtime::on_raw_event(
-            "BlockEntitySync",
-            serde_json::json!({ "pos": pos }),
-        );
+        quill_runtime::on_raw_event("BlockEntitySync", serde_json::json!({ "pos": pos }));
     }
     /// Playing, with nothing over the world: keys and zoom apply.
     pub(super) fn native_playing(&self) -> bool {

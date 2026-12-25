@@ -13,16 +13,8 @@ pub struct CuboidRegion {
 impl CuboidRegion {
     pub fn new(pos1: BlockPos, pos2: BlockPos) -> Self {
         Self {
-            min: BlockPos::new(
-                pos1.x.min(pos2.x),
-                pos1.y.min(pos2.y),
-                pos1.z.min(pos2.z),
-            ),
-            max: BlockPos::new(
-                pos1.x.max(pos2.x),
-                pos1.y.max(pos2.y),
-                pos1.z.max(pos2.z),
-            ),
+            min: BlockPos::new(pos1.x.min(pos2.x), pos1.y.min(pos2.y), pos1.z.min(pos2.z)),
+            max: BlockPos::new(pos1.x.max(pos2.x), pos1.y.max(pos2.y), pos1.z.max(pos2.z)),
         }
     }
 
@@ -61,9 +53,7 @@ impl CuboidRegion {
         let min = self.min;
         let max = self.max;
         (min.y..=max.y).flat_map(move |y| {
-            (min.z..=max.z).flat_map(move |z| {
-                (min.x..=max.x).map(move |x| BlockPos::new(x, y, z))
-            })
+            (min.z..=max.z).flat_map(move |z| (min.x..=max.x).map(move |x| BlockPos::new(x, y, z)))
         })
     }
 }
@@ -184,10 +174,16 @@ mod tests {
         let batch = schem.to_batch(BlockPos::new(100, 64, 100));
         assert_eq!(batch.len(), 8);
 
-        let b0 = batch.iter().find(|(p, _)| *p == BlockPos::new(100, 64, 100)).unwrap();
+        let b0 = batch
+            .iter()
+            .find(|(p, _)| *p == BlockPos::new(100, 64, 100))
+            .unwrap();
         assert_eq!(b0.1, 42);
 
-        let b1 = batch.iter().find(|(p, _)| *p == BlockPos::new(101, 65, 101)).unwrap();
+        let b1 = batch
+            .iter()
+            .find(|(p, _)| *p == BlockPos::new(101, 65, 101))
+            .unwrap();
         assert_eq!(b1.1, 99);
     }
 }

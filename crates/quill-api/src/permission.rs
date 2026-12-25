@@ -35,10 +35,11 @@ impl PermissionNode {
         if self.node == query {
             return true;
         }
-        if let Some(prefix) = self.node.strip_suffix(".*") {
-            if query.starts_with(prefix) && (query.len() == prefix.len() || query.as_bytes().get(prefix.len()) == Some(&b'.')) {
-                return true;
-            }
+        if let Some(prefix) = self.node.strip_suffix(".*")
+            && query.starts_with(prefix)
+            && (query.len() == prefix.len() || query.as_bytes().get(prefix.len()) == Some(&b'.'))
+        {
+            return true;
         }
         false
     }
@@ -70,7 +71,10 @@ impl PermissionGroup {
     pub fn add_permission(&mut self, node: impl Into<String>, value: bool) {
         let node_str = node.into().to_lowercase();
         self.permissions.retain(|p| p.node != node_str);
-        self.permissions.push(PermissionNode { node: node_str, value });
+        self.permissions.push(PermissionNode {
+            node: node_str,
+            value,
+        });
     }
 
     pub fn remove_permission(&mut self, node: &str) {
@@ -122,7 +126,10 @@ impl PermissionUser {
     pub fn add_permission(&mut self, node: impl Into<String>, value: bool) {
         let node_str = node.into().to_lowercase();
         self.permissions.retain(|p| p.node != node_str);
-        self.permissions.push(PermissionNode { node: node_str, value });
+        self.permissions.push(PermissionNode {
+            node: node_str,
+            value,
+        });
     }
 
     pub fn remove_permission(&mut self, node: &str) {
@@ -141,7 +148,11 @@ impl PermissionUser {
         let grp = group.to_lowercase();
         self.groups.retain(|g| g != &grp);
         if self.primary_group == grp {
-            self.primary_group = self.groups.first().cloned().unwrap_or_else(|| "default".to_string());
+            self.primary_group = self
+                .groups
+                .first()
+                .cloned()
+                .unwrap_or_else(|| "default".to_string());
         }
     }
 }
@@ -163,21 +174,34 @@ impl PermissionManager {
 
     pub fn create_group(&self, name: &str, weight: i32) -> PermissionGroup {
         let group = PermissionGroup::new(name, weight);
-        self.groups.write().unwrap().insert(group.name.clone(), group.clone());
+        self.groups
+            .write()
+            .unwrap()
+            .insert(group.name.clone(), group.clone());
         group
     }
 
     pub fn set_group(&self, group: PermissionGroup) {
-        self.groups.write().unwrap().insert(group.name.clone(), group);
+        self.groups
+            .write()
+            .unwrap()
+            .insert(group.name.clone(), group);
     }
 
     pub fn get_group(&self, name: &str) -> Option<PermissionGroup> {
-        self.groups.read().unwrap().get(&name.to_lowercase()).cloned()
+        self.groups
+            .read()
+            .unwrap()
+            .get(&name.to_lowercase())
+            .cloned()
     }
 
     pub fn get_or_create_user(&self, uuid: u128, username: &str) -> PermissionUser {
         let mut users = self.users.write().unwrap();
-        users.entry(uuid).or_insert_with(|| PermissionUser::new(uuid, username)).clone()
+        users
+            .entry(uuid)
+            .or_insert_with(|| PermissionUser::new(uuid, username))
+            .clone()
     }
 
     pub fn set_user(&self, user: PermissionUser) {
@@ -235,7 +259,7 @@ impl PermissionManager {
             }
 
             // Sort groups by weight descending
-            resolved_groups.sort_by(|a, b| b.weight.cmp(&a.weight));
+            resolved_groups.sort_by_key(|a| std::cmp::Reverse(a.weight));
 
             // Check exact node in groups
             for grp in &resolved_groups {
@@ -273,7 +297,7 @@ impl PermissionManager {
                 }
             }
 
-            resolved_groups.sort_by(|a, b| b.weight.cmp(&a.weight));
+            resolved_groups.sort_by_key(|a| std::cmp::Reverse(a.weight));
 
             for grp in &resolved_groups {
                 for p in &grp.permissions {
@@ -306,12 +330,11 @@ impl PermissionManager {
             let groups = self.groups.read().unwrap();
             let mut best: Option<(&PermissionGroup, i32)> = None;
             for gname in &user.groups {
-                if let Some(grp) = groups.get(gname) {
-                    if best.is_none() || grp.weight > best.unwrap().1 {
-                        if grp.prefix.is_some() {
-                            best = Some((grp, grp.weight));
-                        }
-                    }
+                if let Some(grp) = groups.get(gname)
+                    && (best.is_none() || grp.weight > best.unwrap().1)
+                    && grp.prefix.is_some()
+                {
+                    best = Some((grp, grp.weight));
                 }
             }
 
@@ -335,12 +358,11 @@ impl PermissionManager {
             let groups = self.groups.read().unwrap();
             let mut best: Option<(&PermissionGroup, i32)> = None;
             for gname in &user.groups {
-                if let Some(grp) = groups.get(gname) {
-                    if best.is_none() || grp.weight > best.unwrap().1 {
-                        if grp.suffix.is_some() {
-                            best = Some((grp, grp.weight));
-                        }
-                    }
+                if let Some(grp) = groups.get(gname)
+                    && (best.is_none() || grp.weight > best.unwrap().1)
+                    && grp.suffix.is_some()
+                {
+                    best = Some((grp, grp.weight));
                 }
             }
 
@@ -354,7 +376,12 @@ impl PermissionManager {
     }
 
     pub fn is_op(&self, player_uuid: u128) -> bool {
-        self.users.read().unwrap().get(&player_uuid).map(|u| u.is_op).unwrap_or(false)
+        self.users
+            .read()
+            .unwrap()
+            .get(&player_uuid)
+            .map(|u| u.is_op)
+            .unwrap_or(false)
     }
 
     pub fn set_op(&self, player_uuid: u128, is_op: bool) {
@@ -369,7 +396,11 @@ impl PermissionManager {
     }
 
     pub fn delete_group(&self, name: &str) -> bool {
-        self.groups.write().unwrap().remove(&name.to_lowercase()).is_some()
+        self.groups
+            .write()
+            .unwrap()
+            .remove(&name.to_lowercase())
+            .is_some()
     }
 
     pub fn get_user(&self, uuid: u128) -> Option<PermissionUser> {
@@ -524,11 +555,14 @@ mod tests {
         assert!(mgr.has_permission(2002, "any.arbitrary.permission"));
 
         // Save & load test
-        let tmp_path = std::env::temp_dir().join(format!("quill_perm_test_{}.json", std::process::id()));
+        let tmp_path =
+            std::env::temp_dir().join(format!("quill_perm_test_{}.json", std::process::id()));
         mgr.save_to_file(&tmp_path).expect("failed to save perms");
 
         let loaded = PermissionManager::new();
-        loaded.load_from_file(&tmp_path).expect("failed to load perms");
+        loaded
+            .load_from_file(&tmp_path)
+            .expect("failed to load perms");
         assert!(loaded.is_op(2002));
         assert!(loaded.has_permission(2002, "any.arbitrary.permission"));
         let _ = std::fs::remove_file(tmp_path);

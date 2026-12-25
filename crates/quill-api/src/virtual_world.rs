@@ -41,7 +41,9 @@ where
             u128::try_from(value).map_err(|_| E::custom("negative UUID"))
         }
         fn visit_f64<E: serde::de::Error>(self, _value: f64) -> Result<u128, E> {
-            Err(E::custom("UUID numbers above u64 are not supported; use a decimal string"))
+            Err(E::custom(
+                "UUID numbers above u64 are not supported; use a decimal string",
+            ))
         }
         fn visit_str<E: serde::de::Error>(self, value: &str) -> Result<u128, E> {
             value.parse().map_err(|_| E::custom("invalid UUID"))
@@ -164,7 +166,11 @@ pub const ACTION_SCHEMA_VERSION: u32 = 3;
 pub enum VirtualAction {
     /// Send a fake block to a specific player (None = all players).
     SendFakeBlock {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         x: i32,
         y: i32,
@@ -173,26 +179,42 @@ pub enum VirtualAction {
     },
     /// Spawn a client-side only entity.
     SpawnVirtualEntity {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity: VirtualEntity,
     },
     /// Remove client-side entity from client view.
     DestroyVirtualEntity {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_ids: Vec<i32>,
     },
     /// Attach virtual entity as passenger of another entity (e.g. TextDisplay nametag on player).
     AttachPassengers {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         vehicle_entity_id: i32,
         passenger_entity_ids: Vec<i32>,
     },
     /// Spawn a virtual TextDisplay entity with full metadata (translation, billboard, text, opacity, see_through, background).
     SpawnTextDisplay {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         #[serde(serialize_with = "ser_u128", deserialize_with = "de_u128")]
@@ -209,7 +231,11 @@ pub enum VirtualAction {
         background: i32,
     },
     UpdateTextDisplay {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         translation_y: Option<f32>,
@@ -221,7 +247,11 @@ pub enum VirtualAction {
     },
     /// Move a client-side entity.
     TeleportVirtualEntity {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         x: f64,
@@ -322,7 +352,11 @@ pub enum VirtualAction {
     },
     /// Show or create a BossBar at the top of the client screen.
     ShowBossBar {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         #[serde(serialize_with = "ser_u128", deserialize_with = "de_u128")]
         bar_id: u128,
@@ -333,7 +367,11 @@ pub enum VirtualAction {
     },
     /// Update existing BossBar progress (0.0 to 1.0).
     UpdateBossBar {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         #[serde(serialize_with = "ser_u128", deserialize_with = "de_u128")]
         bar_id: u128,
@@ -341,14 +379,22 @@ pub enum VirtualAction {
     },
     /// Remove BossBar.
     RemoveBossBar {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         #[serde(serialize_with = "ser_u128", deserialize_with = "de_u128")]
         bar_id: u128,
     },
     /// Set or create a Scoreboard objective (slot 0: list/TAB, 1: sidebar, 2: below name).
     SetScoreboardObjective {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         name: String,
         title: String,
@@ -356,7 +402,11 @@ pub enum VirtualAction {
     },
     /// Set a line / score on an objective.
     SetScoreboardScore {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         objective: String,
         owner: String,
@@ -364,14 +414,22 @@ pub enum VirtualAction {
     },
     /// Reset/remove a score line.
     ResetScoreboardScore {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         objective: Option<String>,
         owner: String,
     },
     /// Configure a Scoreboard team (TAB colors, prefix, suffix, collision rules).
     SetScoreboardTeam {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         name: String,
         prefix: Option<String>,
@@ -381,7 +439,11 @@ pub enum VirtualAction {
     },
     /// Draw pixel updates to a Minecraft Filled Map (ImageOnMap, custom mini-maps).
     DrawMap {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         map_id: i32,
         start_x: u8,
@@ -392,7 +454,11 @@ pub enum VirtualAction {
     },
     /// Display an Advancement Toast popup in the top-right corner of the client screen.
     SendToast {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         title: String,
         description: String,
@@ -401,13 +467,21 @@ pub enum VirtualAction {
     },
     /// Send a chat or system message to a specific player (None = broadcast to all online players).
     SendMessage {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         message: String,
     },
     /// Play a sound at location.
     PlaySound {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         sound: String,
         category: i32,
@@ -419,7 +493,11 @@ pub enum VirtualAction {
     },
     /// Spawn particle effect.
     SpawnParticle {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         particle_id: i32,
         x: f64,
@@ -618,7 +696,11 @@ pub enum VirtualAction {
         command: String,
     },
     SpawnItemDisplay {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         #[serde(serialize_with = "ser_u128", deserialize_with = "de_u128")]
@@ -633,7 +715,11 @@ pub enum VirtualAction {
         interpolation_duration: i32,
     },
     UpdateDisplayTransform {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         translation: [f32; 3],
@@ -642,14 +728,22 @@ pub enum VirtualAction {
         interpolation_duration: i32,
     },
     SetEntityEquipment {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         slot: u8,
         item: Option<crate::item::ItemStack>,
     },
     SetEntityInvisible {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         invisible: bool,
@@ -679,7 +773,11 @@ pub enum VirtualAction {
         pitch: f32,
     },
     SpawnVirtualPlayer {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         target_player: Option<u128>,
         entity_id: i32,
         #[serde(serialize_with = "ser_u128", deserialize_with = "de_u128")]
@@ -708,7 +806,11 @@ pub enum VirtualAction {
         fade_out: i32,
     },
     SetTabList {
-        #[serde(default, serialize_with = "ser_opt_u128", deserialize_with = "de_opt_u128")]
+        #[serde(
+            default,
+            serialize_with = "ser_opt_u128",
+            deserialize_with = "de_opt_u128"
+        )]
         player_uuid: Option<u128>,
         header: String,
         footer: String,
@@ -829,66 +931,6 @@ impl VirtualAction {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn capability_groups_match_the_action_kind() {
-        let admin = VirtualAction::RunConsoleCommand {
-            command: "op someone".to_string(),
-        };
-        let hud = VirtualAction::SendActionBar {
-            player_uuid: 0,
-            message: "hi".to_string(),
-        };
-        let world = VirtualAction::FillCuboid {
-            min: [0, 0, 0],
-            max: [1, 1, 1],
-            block_state_id: 1,
-        };
-        assert_eq!(admin.required_cap(), Capability::Admin);
-        assert_eq!(hud.required_cap(), Capability::Hud);
-        assert_eq!(world.required_cap(), Capability::WorldMutate);
-        assert_eq!(serde_json::to_string(&Capability::WorldMutate).unwrap(), "\"world_mutate\"");
-        assert_eq!(Capability::ALL.len(), 5);
-    }
-
-    #[test]
-    fn action_uuid_accepts_string_and_number() {
-        let from_string: VirtualAction = serde_json::from_str(
-            r#"{"SendActionBar":{"player_uuid":"12345678901234567890123456789012","message":"x"}}"#,
-        )
-        .unwrap();
-        let from_number: VirtualAction = serde_json::from_str(
-            r#"{"SendActionBar":{"player_uuid":42,"message":"x"}}"#,
-        )
-        .unwrap();
-        let small: VirtualAction = serde_json::from_str(
-            r#"{"SendActionBar":{"player_uuid":"42","message":"x"}}"#,
-        )
-        .unwrap();
-        assert_eq!(small, from_number);
-        let encoded = serde_json::to_string(&VirtualAction::SendActionBar {
-            player_uuid: 12345678901234567890123456789012,
-            message: "x".to_string(),
-        })
-        .unwrap();
-        assert_eq!(serde_json::from_str::<VirtualAction>(&encoded).unwrap(), from_string);
-        let broadcast: VirtualAction = serde_json::from_str(
-            r#"{"ShowBossBar":{"player_uuid":null,"bar_id":"42","title":"t","progress":1.0,"color":0,"overlay":0}}"#,
-        )
-        .unwrap();
-        match broadcast {
-            VirtualAction::ShowBossBar { player_uuid, bar_id, .. } => {
-                assert_eq!(player_uuid, None);
-                assert_eq!(bar_id, 42);
-            }
-            _ => panic!("wrong variant"),
-        }
-    }
-}
-
 pub const ACTION_NAMES: &[&str] = &[
     "SendFakeBlock",
     "SpawnVirtualEntity",
@@ -971,3 +1013,70 @@ pub const ACTION_NAMES: &[&str] = &[
     "SetWorldBorder",
     "SetSpawnPoint",
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capability_groups_match_the_action_kind() {
+        let admin = VirtualAction::RunConsoleCommand {
+            command: "op someone".to_string(),
+        };
+        let hud = VirtualAction::SendActionBar {
+            player_uuid: 0,
+            message: "hi".to_string(),
+        };
+        let world = VirtualAction::FillCuboid {
+            min: [0, 0, 0],
+            max: [1, 1, 1],
+            block_state_id: 1,
+        };
+        assert_eq!(admin.required_cap(), Capability::Admin);
+        assert_eq!(hud.required_cap(), Capability::Hud);
+        assert_eq!(world.required_cap(), Capability::WorldMutate);
+        assert_eq!(
+            serde_json::to_string(&Capability::WorldMutate).unwrap(),
+            "\"world_mutate\""
+        );
+        assert_eq!(Capability::ALL.len(), 5);
+    }
+
+    #[test]
+    fn action_uuid_accepts_string_and_number() {
+        let from_string: VirtualAction = serde_json::from_str(
+            r#"{"SendActionBar":{"player_uuid":"12345678901234567890123456789012","message":"x"}}"#,
+        )
+        .unwrap();
+        let from_number: VirtualAction =
+            serde_json::from_str(r#"{"SendActionBar":{"player_uuid":42,"message":"x"}}"#).unwrap();
+        let small: VirtualAction =
+            serde_json::from_str(r#"{"SendActionBar":{"player_uuid":"42","message":"x"}}"#)
+                .unwrap();
+        assert_eq!(small, from_number);
+        let encoded = serde_json::to_string(&VirtualAction::SendActionBar {
+            player_uuid: 12345678901234567890123456789012,
+            message: "x".to_string(),
+        })
+        .unwrap();
+        assert_eq!(
+            serde_json::from_str::<VirtualAction>(&encoded).unwrap(),
+            from_string
+        );
+        let broadcast: VirtualAction = serde_json::from_str(
+            r#"{"ShowBossBar":{"player_uuid":null,"bar_id":"42","title":"t","progress":1.0,"color":0,"overlay":0}}"#,
+        )
+        .unwrap();
+        match broadcast {
+            VirtualAction::ShowBossBar {
+                player_uuid,
+                bar_id,
+                ..
+            } => {
+                assert_eq!(player_uuid, None);
+                assert_eq!(bar_id, 42);
+            }
+            _ => panic!("wrong variant"),
+        }
+    }
+}

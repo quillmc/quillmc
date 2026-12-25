@@ -671,12 +671,7 @@ pub fn mob_stop(entity_id: i32) {
 }
 
 pub fn mob_look_at(entity_id: i32, x: f64, y: f64, z: f64) {
-    push_action(VirtualAction::MobLookAt {
-        entity_id,
-        x,
-        y,
-        z,
-    });
+    push_action(VirtualAction::MobLookAt { entity_id, x, y, z });
 }
 
 pub fn mob_attack(entity_id: i32, target_entity_id: i32) {
@@ -750,12 +745,7 @@ pub fn damage_entity(entity_id: i32, amount: f32) {
     push_action(VirtualAction::DamageEntity { entity_id, amount });
 }
 
-pub fn add_potion_effect(
-    target_player: u128,
-    effect: &str,
-    duration_ticks: i32,
-    amplifier: i32,
-) {
+pub fn add_potion_effect(target_player: u128, effect: &str, duration_ticks: i32, amplifier: i32) {
     push_action(VirtualAction::AddPotionEffect {
         target_player,
         effect: effect.to_string(),

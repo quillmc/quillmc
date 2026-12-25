@@ -240,7 +240,6 @@ mod loading_screen;
 mod loading_window;
 mod locator_bar;
 mod loom;
-mod quill_bridge;
 mod mace;
 mod machines;
 mod maps;
@@ -392,6 +391,7 @@ mod profile_capture;
 mod profile_lines;
 mod pumpkin;
 mod quick_actions;
+mod quill_bridge;
 mod raids;
 mod random_textures;
 mod recipe_book;
@@ -4088,9 +4088,8 @@ impl Game<'_> {
                     .filter(|p| {
                         let cx = p.x >> 4;
                         let cz = p.z >> 4;
-                        (-1..=1).any(|dx| {
-                            (-1..=1).any(|dz| in_region.contains(&(cx + dx, cz + dz)))
-                        })
+                        (-1..=1)
+                            .any(|dx| (-1..=1).any(|dz| in_region.contains(&(cx + dx, cz + dz))))
                     })
                     .collect();
                 for key in keys {
@@ -4229,8 +4228,10 @@ impl Game<'_> {
             32,
             false,
             |_lane_idx, raw_coords, _ticks| {
-                let mut chunks: Vec<(usize, (i32, i32))> =
-                    raw_coords.iter().map(|&pos| (index_of[&pos], pos)).collect();
+                let mut chunks: Vec<(usize, (i32, i32))> = raw_coords
+                    .iter()
+                    .map(|&pos| (index_of[&pos], pos))
+                    .collect();
                 chunks.sort_unstable_by_key(|&(idx, _)| idx);
                 chunks
             },

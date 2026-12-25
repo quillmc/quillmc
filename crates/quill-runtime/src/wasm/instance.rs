@@ -67,8 +67,8 @@ impl quill_api::placeholder::PlaceholderExpansion for WasmPlaceholderExpansion {
 
         let mut store = store_arc.try_lock().ok()?;
         let _ = store.set_fuel(WASM_CALL_FUEL);
-        if let Ok(func) = instance
-            .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_placeholder_request")
+        if let Ok(func) =
+            instance.get_typed_func::<(i64, i64), i32>(&*store, "quill_on_placeholder_request")
         {
             let _ = func.call(&mut *store, (uuid_hi, uuid_lo));
         }
@@ -132,7 +132,7 @@ impl WasmCommand {
         };
 
         if let Ok(mut d) = self.data.lock() {
-            replies.extend(d.active_replies.drain(..));
+            replies.append(&mut d.active_replies);
         }
 
         res != 0
@@ -195,7 +195,7 @@ impl Command for WasmCommand {
         }
 
         if let Ok(mut d) = self.data.lock() {
-            d.active_suggestions.drain(..).collect()
+            std::mem::take(&mut d.active_suggestions)
         } else {
             Vec::new()
         }
@@ -217,11 +217,14 @@ impl WasmPluginInstance {
         let module = Module::new(&engine, wasm_bytes)
             .map_err(|e| format!("Failed to parse WASM module: {e}"))?;
 
-        let mut store = Store::new(&engine, WasmStoreData {
-            limits: wasmi::StoreLimitsBuilder::new()
-                .memory_size(64 * 1024 * 1024)
-                .build(),
-        });
+        let mut store = Store::new(
+            &engine,
+            WasmStoreData {
+                limits: wasmi::StoreLimitsBuilder::new()
+                    .memory_size(64 * 1024 * 1024)
+                    .build(),
+            },
+        );
         store.limiter(|state| &mut state.limits);
         let _ = store.set_fuel(1_000_000_000);
         let mut linker = Linker::new(&engine);
@@ -231,9 +234,12 @@ impl WasmPluginInstance {
             .define(
                 "env",
                 "quill_log",
-                wasmi::Func::wrap(&mut store, |_caller: wasmi::Caller<WasmStoreData>, level: i32| {
-                    log::info!("[WASM Plugin] Log level: {level}");
-                }),
+                wasmi::Func::wrap(
+                    &mut store,
+                    |_caller: wasmi::Caller<WasmStoreData>, level: i32| {
+                        log::info!("[WASM Plugin] Log level: {level}");
+                    },
+                ),
             )
             .map_err(|e| format!("Failed to link quill_log: {e}"))?;
 
@@ -256,7 +262,13 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        crate::virtual_queue::send_fake_block(target, x, y, z, block_state_id as u32);
+                        crate::virtual_queue::send_fake_block(
+                            target,
+                            x,
+                            y,
+                            z,
+                            block_state_id as u32,
+                        );
                     },
                 ),
             )
@@ -305,7 +317,10 @@ impl WasmPluginInstance {
                 "quill_destroy_virtual_entity",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, entity_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     entity_id: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -324,13 +339,21 @@ impl WasmPluginInstance {
                 "quill_attach_passengers",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, vehicle_id: i32, passenger_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     vehicle_id: i32,
+                     passenger_id: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        crate::virtual_queue::attach_passengers(target, vehicle_id, vec![passenger_id]);
+                        crate::virtual_queue::attach_passengers(
+                            target,
+                            vehicle_id,
+                            vec![passenger_id],
+                        );
                     },
                 ),
             )
@@ -360,7 +383,10 @@ impl WasmPluginInstance {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
                         let translation_y = f32::from_bits(translation_y_bits as u32);
-                        let text = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        let text = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; text_len.max(0) as usize];
                             if mem.read(&caller, text_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -419,7 +445,10 @@ impl WasmPluginInstance {
                             Some(f32::from_bits(translation_y_bits as u32))
                         };
                         let text = if text_len >= 0 {
-                            if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                            if let Some(mem) = caller
+                                .get_export("memory")
+                                .and_then(wasmi::Extern::into_memory)
+                            {
                                 let mut buf = vec![0u8; text_len as usize];
                                 if mem.read(&caller, text_ptr as usize, &mut buf).is_ok() {
                                     std::str::from_utf8(&buf).ok().map(|s| s.to_string())
@@ -432,10 +461,26 @@ impl WasmPluginInstance {
                         } else {
                             None
                         };
-                        let op = if opacity == -999 { None } else { Some(opacity as i8) };
-                        let st = if see_through < 0 { None } else { Some((see_through & 1) != 0) };
-                        let sh = if see_through < 0 { None } else { Some((see_through & 2) != 0) };
-                        let bg = if background == -999 { None } else { Some(background) };
+                        let op = if opacity == -999 {
+                            None
+                        } else {
+                            Some(opacity as i8)
+                        };
+                        let st = if see_through < 0 {
+                            None
+                        } else {
+                            Some((see_through & 1) != 0)
+                        };
+                        let sh = if see_through < 0 {
+                            None
+                        } else {
+                            Some((see_through & 2) != 0)
+                        };
+                        let bg = if background == -999 {
+                            None
+                        } else {
+                            Some(background)
+                        };
                         crate::virtual_queue::update_text_display(
                             target,
                             entity_id,
@@ -475,7 +520,11 @@ impl WasmPluginInstance {
                     &mut store,
                     |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if crate::manager::is_player_sneaking(uuid) { 1 } else { 0 }
+                        if crate::manager::is_player_sneaking(uuid) {
+                            1
+                        } else {
+                            0
+                        }
                     },
                 ),
             )
@@ -515,7 +564,11 @@ impl WasmPluginInstance {
                 "quill_set_world_block",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, block_state_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     block_state_id: i32| {
                         crate::virtual_queue::set_world_block(x, y, z, block_state_id as u32);
                     },
                 ),
@@ -534,16 +587,17 @@ impl WasmPluginInstance {
                      uuid_lo: i64,
                      name_ptr: i32,
                      name_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; name_len.max(0) as usize];
-                            if mem.read(&caller, name_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(server_name) = std::str::from_utf8(&buf) {
-                                    let player_uuid =
-                                        ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                                    crate::proxy::connect_to_server(player_uuid, server_name);
-                                }
+                            if mem.read(&caller, name_ptr as usize, &mut buf).is_ok()
+                                && let Ok(server_name) = std::str::from_utf8(&buf)
+                            {
+                                let player_uuid =
+                                    ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
+                                crate::proxy::connect_to_server(player_uuid, server_name);
                             }
                         }
                     },
@@ -563,19 +617,18 @@ impl WasmPluginInstance {
                      url_len: i32,
                      msg_ptr: i32,
                      msg_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut url_buf = vec![0u8; url_len.max(0) as usize];
                             let mut msg_buf = vec![0u8; msg_len.max(0) as usize];
                             if mem.read(&caller, url_ptr as usize, &mut url_buf).is_ok()
                                 && mem.read(&caller, msg_ptr as usize, &mut msg_buf).is_ok()
-                            {
-                                if let (Ok(url), Ok(msg)) =
+                                && let (Ok(url), Ok(msg)) =
                                     (std::str::from_utf8(&url_buf), std::str::from_utf8(&msg_buf))
-                                {
-                                    crate::http::send_discord_webhook(url, msg, None);
-                                }
+                            {
+                                crate::http::send_discord_webhook(url, msg, None);
                             }
                         }
                     },
@@ -596,19 +649,18 @@ impl WasmPluginInstance {
                           key_len: i32,
                           val_ptr: i32,
                           val_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut key_buf = vec![0u8; key_len.max(0) as usize];
                             let mut val_buf = vec![0u8; val_len.max(0) as usize];
                             if mem.read(&caller, key_ptr as usize, &mut key_buf).is_ok()
                                 && mem.read(&caller, val_ptr as usize, &mut val_buf).is_ok()
-                            {
-                                if let (Ok(key), Ok(val)) =
+                                && let (Ok(key), Ok(val)) =
                                     (std::str::from_utf8(&key_buf), std::str::from_utf8(&val_buf))
-                                {
-                                    crate::storage::storage_set(&plugin_name, key, val);
-                                }
+                            {
+                                crate::storage::storage_set(&plugin_name, key, val);
                             }
                         }
                     },
@@ -627,20 +679,25 @@ impl WasmPluginInstance {
                           key_ptr: i32,
                           key_len: i32,
                           buf_ptr: i32,
-                          max_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                          max_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut kbuf = vec![0u8; key_len.max(0) as usize];
-                            if mem.read(&caller, key_ptr as usize, &mut kbuf).is_ok() {
-                                if let Ok(key) = std::str::from_utf8(&kbuf) {
-                                    if let Some(val) = crate::storage::storage_get(&plugin_storage_name, key) {
-                                        let bytes = val.as_bytes();
-                                        let copy_len = bytes.len().min(max_len.max(0) as usize);
-                                        if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                            return bytes.len() as i32;
-                                        }
-                                    }
+                            if mem.read(&caller, key_ptr as usize, &mut kbuf).is_ok()
+                                && let Ok(key) = std::str::from_utf8(&kbuf)
+                                && let Some(val) =
+                                    crate::storage::storage_get(&plugin_storage_name, key)
+                            {
+                                let bytes = val.as_bytes();
+                                let copy_len = bytes.len().min(max_len.max(0) as usize);
+                                if mem
+                                    .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                    .is_ok()
+                                {
+                                    return bytes.len() as i32;
                                 }
                             }
                         }
@@ -657,19 +714,23 @@ impl WasmPluginInstance {
                 "quill_file_exists",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, path_ptr: i32, path_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          path_ptr: i32,
+                          path_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; path_len.max(0) as usize];
-                            if mem.read(&caller, path_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(rel) = std::str::from_utf8(&buf) {
-                                    let clean = rel.trim_start_matches('/').replace("..", "");
-                                    let path = std::path::Path::new("plugins")
-                                        .join(&plugin_files_dir)
-                                        .join(clean);
-                                    return if path.exists() { 1 } else { 0 };
-                                }
+                            if mem.read(&caller, path_ptr as usize, &mut buf).is_ok()
+                                && let Ok(rel) = std::str::from_utf8(&buf)
+                            {
+                                let clean = rel.trim_start_matches('/').replace("..", "");
+                                let path = std::path::Path::new("plugins")
+                                    .join(&plugin_files_dir)
+                                    .join(clean);
+                                return if path.exists() { 1 } else { 0 };
                             }
                         }
                         0
@@ -689,26 +750,27 @@ impl WasmPluginInstance {
                           path_ptr: i32,
                           path_len: i32,
                           content_ptr: i32,
-                          content_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                          content_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut pbuf = vec![0u8; path_len.max(0) as usize];
                             let mut cbuf = vec![0u8; content_len.max(0) as usize];
                             if mem.read(&caller, path_ptr as usize, &mut pbuf).is_ok()
                                 && mem.read(&caller, content_ptr as usize, &mut cbuf).is_ok()
+                                && let Ok(rel) = std::str::from_utf8(&pbuf)
                             {
-                                if let Ok(rel) = std::str::from_utf8(&pbuf) {
-                                    let clean = rel.trim_start_matches('/').replace("..", "");
-                                    let path = std::path::Path::new("plugins")
-                                        .join(&plugin_write_dir)
-                                        .join(clean);
-                                    if let Some(parent) = path.parent() {
-                                        let _ = std::fs::create_dir_all(parent);
-                                    }
-                                    if std::fs::write(path, &cbuf).is_ok() {
-                                        return 1;
-                                    }
+                                let clean = rel.trim_start_matches('/').replace("..", "");
+                                let path = std::path::Path::new("plugins")
+                                    .join(&plugin_write_dir)
+                                    .join(clean);
+                                if let Some(parent) = path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                if std::fs::write(path, &cbuf).is_ok() {
+                                    return 1;
                                 }
                             }
                         }
@@ -729,22 +791,27 @@ impl WasmPluginInstance {
                           path_ptr: i32,
                           path_len: i32,
                           buf_ptr: i32,
-                          max_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                          max_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut pbuf = vec![0u8; path_len.max(0) as usize];
-                            if mem.read(&caller, path_ptr as usize, &mut pbuf).is_ok() {
-                                if let Ok(rel) = std::str::from_utf8(&pbuf) {
-                                    let clean = rel.trim_start_matches('/').replace("..", "");
-                                    let path = std::path::Path::new("plugins")
-                                        .join(&plugin_read_dir)
-                                        .join(clean);
-                                    if let Ok(bytes) = std::fs::read(path) {
-                                        let copy_len = bytes.len().min(max_len.max(0) as usize);
-                                        if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                            return bytes.len() as i32;
-                                        }
+                            if mem.read(&caller, path_ptr as usize, &mut pbuf).is_ok()
+                                && let Ok(rel) = std::str::from_utf8(&pbuf)
+                            {
+                                let clean = rel.trim_start_matches('/').replace("..", "");
+                                let path = std::path::Path::new("plugins")
+                                    .join(&plugin_read_dir)
+                                    .join(clean);
+                                if let Ok(bytes) = std::fs::read(path) {
+                                    let copy_len = bytes.len().min(max_len.max(0) as usize);
+                                    if mem
+                                        .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                        .is_ok()
+                                    {
+                                        return bytes.len() as i32;
                                     }
                                 }
                             }
@@ -763,18 +830,22 @@ impl WasmPluginInstance {
                 "quill_db_execute_sql",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, sql_ptr: i32, sql_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          sql_ptr: i32,
+                          sql_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut sql_buf = vec![0u8; sql_len.max(0) as usize];
-                            if mem.read(&caller, sql_ptr as usize, &mut sql_buf).is_ok() {
-                                if let Ok(sql) = std::str::from_utf8(&sql_buf) {
-                                    return match crate::database::db_execute_sql(&plugin_db, sql) {
-                                        Ok(n) => n as i32,
-                                        Err(_) => -1,
-                                    };
-                                }
+                            if mem.read(&caller, sql_ptr as usize, &mut sql_buf).is_ok()
+                                && let Ok(sql) = std::str::from_utf8(&sql_buf)
+                            {
+                                return match crate::database::db_execute_sql(&plugin_db, sql) {
+                                    Ok(n) => n as i32,
+                                    Err(_) => -1,
+                                };
                             }
                         }
                         -1
@@ -798,8 +869,9 @@ impl WasmPluginInstance {
                           key_len: i32,
                           val_ptr: i32,
                           val_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; table_len.max(0) as usize];
                             let mut kbuf = vec![0u8; key_len.max(0) as usize];
@@ -807,14 +879,13 @@ impl WasmPluginInstance {
                             if mem.read(&caller, table_ptr as usize, &mut tbuf).is_ok()
                                 && mem.read(&caller, key_ptr as usize, &mut kbuf).is_ok()
                                 && mem.read(&caller, val_ptr as usize, &mut vbuf).is_ok()
-                            {
-                                if let (Ok(table), Ok(key), Ok(val)) = (
+                                && let (Ok(table), Ok(key), Ok(val)) = (
                                     std::str::from_utf8(&tbuf),
                                     std::str::from_utf8(&kbuf),
                                     std::str::from_utf8(&vbuf),
-                                ) {
-                                    crate::database::db_upsert(&plugin_db_upsert, table, key, val);
-                                }
+                                )
+                            {
+                                crate::database::db_upsert(&plugin_db_upsert, table, key, val);
                             }
                         }
                     },
@@ -836,26 +907,28 @@ impl WasmPluginInstance {
                           key_ptr: i32,
                           key_len: i32,
                           out_ptr: i32,
-                          max_out_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                          max_out_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; table_len.max(0) as usize];
                             let mut kbuf = vec![0u8; key_len.max(0) as usize];
                             if mem.read(&caller, table_ptr as usize, &mut tbuf).is_ok()
                                 && mem.read(&caller, key_ptr as usize, &mut kbuf).is_ok()
+                                && let (Ok(table), Ok(key)) =
+                                    (std::str::from_utf8(&tbuf), std::str::from_utf8(&kbuf))
+                                && let Some(val) =
+                                    crate::database::db_get(&plugin_db_get, table, key)
                             {
-                                if let (Ok(table), Ok(key)) = (
-                                    std::str::from_utf8(&tbuf),
-                                    std::str::from_utf8(&kbuf),
-                                ) {
-                                    if let Some(val) = crate::database::db_get(&plugin_db_get, table, key) {
-                                        let bytes = val.as_bytes();
-                                        let len = bytes.len().min(max_out_len.max(0) as usize);
-                                        if mem.write(&mut caller, out_ptr as usize, &bytes[..len]).is_ok() {
-                                            return bytes.len() as i32;
-                                        }
-                                    }
+                                let bytes = val.as_bytes();
+                                let len = bytes.len().min(max_out_len.max(0) as usize);
+                                if mem
+                                    .write(&mut caller, out_ptr as usize, &bytes[..len])
+                                    .is_ok()
+                                {
+                                    return bytes.len() as i32;
                                 }
                             }
                         }
@@ -877,25 +950,24 @@ impl WasmPluginInstance {
                           table_ptr: i32,
                           table_len: i32,
                           key_ptr: i32,
-                          key_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                          key_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; table_len.max(0) as usize];
                             let mut kbuf = vec![0u8; key_len.max(0) as usize];
                             if mem.read(&caller, table_ptr as usize, &mut tbuf).is_ok()
                                 && mem.read(&caller, key_ptr as usize, &mut kbuf).is_ok()
+                                && let (Ok(table), Ok(key)) =
+                                    (std::str::from_utf8(&tbuf), std::str::from_utf8(&kbuf))
                             {
-                                if let (Ok(table), Ok(key)) = (
-                                    std::str::from_utf8(&tbuf),
-                                    std::str::from_utf8(&kbuf),
-                                ) {
-                                    return if crate::database::db_delete(&plugin_db_del, table, key) {
-                                        1
-                                    } else {
-                                        0
-                                    };
-                                }
+                                return if crate::database::db_delete(&plugin_db_del, table, key) {
+                                    1
+                                } else {
+                                    0
+                                };
                             }
                         }
                         -1
@@ -916,20 +988,25 @@ impl WasmPluginInstance {
                           table_ptr: i32,
                           table_len: i32,
                           out_ptr: i32,
-                          max_out_len: i32| -> i32 {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                          max_out_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; table_len.max(0) as usize];
-                            if mem.read(&caller, table_ptr as usize, &mut tbuf).is_ok() {
-                                if let Ok(table) = std::str::from_utf8(&tbuf) {
-                                    let rows = crate::database::db_select_all(&plugin_db_all, table);
-                                    if let Ok(json) = serde_json::to_string(&rows) {
-                                        let bytes = json.as_bytes();
-                                        let len = bytes.len().min(max_out_len.max(0) as usize);
-                                        if mem.write(&mut caller, out_ptr as usize, &bytes[..len]).is_ok() {
-                                            return bytes.len() as i32;
-                                        }
+                            if mem.read(&caller, table_ptr as usize, &mut tbuf).is_ok()
+                                && let Ok(table) = std::str::from_utf8(&tbuf)
+                            {
+                                let rows = crate::database::db_select_all(&plugin_db_all, table);
+                                if let Ok(json) = serde_json::to_string(&rows) {
+                                    let bytes = json.as_bytes();
+                                    let len = bytes.len().min(max_out_len.max(0) as usize);
+                                    if mem
+                                        .write(&mut caller, out_ptr as usize, &bytes[..len])
+                                        .is_ok()
+                                    {
+                                        return bytes.len() as i32;
                                     }
                                 }
                             }
@@ -942,7 +1019,8 @@ impl WasmPluginInstance {
 
         let data = Arc::new(Mutex::new(WasmSharedData::default()));
         let instance_cell: Arc<Mutex<Option<Instance>>> = Arc::new(Mutex::new(None));
-        let store_arc_cell: Arc<Mutex<Option<Arc<Mutex<Store<WasmStoreData>>>>>> = Arc::new(Mutex::new(None));
+        let store_arc_cell: Arc<Mutex<Option<Arc<Mutex<Store<WasmStoreData>>>>>> =
+            Arc::new(Mutex::new(None));
 
         // Host imports: suggest tab completion
         let suggest_data = data.clone();
@@ -953,16 +1031,16 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     move |caller: wasmi::Caller<WasmStoreData>, text_ptr: i32, text_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; text_len.max(0) as usize];
-                            if mem.read(&caller, text_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    if let Ok(mut d) = suggest_data.lock() {
-                                        d.active_suggestions.push(s.to_string());
-                                    }
-                                }
+                            if mem.read(&caller, text_ptr as usize, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                                && let Ok(mut d) = suggest_data.lock()
+                            {
+                                d.active_suggestions.push(s.to_string());
                             }
                         }
                     },
@@ -979,16 +1057,16 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     move |caller: wasmi::Caller<WasmStoreData>, text_ptr: i32, text_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; text_len.max(0) as usize];
-                            if mem.read(&caller, text_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    if let Ok(mut d) = reply_data.lock() {
-                                        d.active_replies.push(s.to_string());
-                                    }
-                                }
+                            if mem.read(&caller, text_ptr as usize, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                                && let Ok(mut d) = reply_data.lock()
+                            {
+                                d.active_replies.push(s.to_string());
                             }
                         }
                     },
@@ -1004,7 +1082,10 @@ impl WasmPluginInstance {
                 "quill_get_command_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let cmd = if let Ok(d) = cmd_name_data.lock() {
                             d.active_cmd.clone()
                         } else {
@@ -1012,12 +1093,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = cmd.as_bytes();
                         let copy_len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                return copy_len as i32;
-                            }
+                            return copy_len as i32;
                         }
                         -1
                     },
@@ -1033,7 +1116,11 @@ impl WasmPluginInstance {
                 "quill_get_typed_arg",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, index: i32, out_ptr: i32, out_max: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          index: i32,
+                          out_ptr: i32,
+                          out_max: i32|
+                          -> i32 {
                         let text = if let Ok(d) = typed_arg_data.lock() {
                             if index < 0 || index as usize >= d.active_typed_args.len() {
                                 return -1;
@@ -1044,12 +1131,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = text.as_bytes();
                         let copy_len = bytes.len().min(out_max.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, out_ptr as usize, &bytes[..copy_len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, out_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                return copy_len as i32;
-                            }
+                            return copy_len as i32;
                         }
                         -1
                     },
@@ -1062,13 +1151,16 @@ impl WasmPluginInstance {
             .define(
                 "env",
                 "quill_get_arg_count",
-                wasmi::Func::wrap(&mut store, move |_caller: wasmi::Caller<WasmStoreData>| -> i32 {
-                    if let Ok(d) = arg_count_data.lock() {
-                        d.active_args.len() as i32
-                    } else {
-                        0
-                    }
-                }),
+                wasmi::Func::wrap(
+                    &mut store,
+                    move |_caller: wasmi::Caller<WasmStoreData>| -> i32 {
+                        if let Ok(d) = arg_count_data.lock() {
+                            d.active_args.len() as i32
+                        } else {
+                            0
+                        }
+                    },
+                ),
             )
             .map_err(|e| format!("Failed to link quill_get_arg_count: {e}"))?;
 
@@ -1080,7 +1172,11 @@ impl WasmPluginInstance {
                 "quill_get_arg",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, index: i32, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          index: i32,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let arg = if let Ok(d) = arg_data.lock() {
                             if index >= 0 && (index as usize) < d.active_args.len() {
                                 d.active_args[index as usize].clone()
@@ -1092,12 +1188,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = arg.as_bytes();
                         let copy_len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                return copy_len as i32;
-                            }
+                            return copy_len as i32;
                         }
                         -1
                     },
@@ -1113,7 +1211,10 @@ impl WasmPluginInstance {
                 "quill_get_sender_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let name = if let Ok(d) = sender_name_data.lock() {
                             d.active_sender_name.clone()
                         } else {
@@ -1121,12 +1222,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = name.as_bytes();
                         let copy_len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                return copy_len as i32;
-                            }
+                            return copy_len as i32;
                         }
                         -1
                     },
@@ -1141,10 +1244,15 @@ impl WasmPluginInstance {
                 "quill_kick_player",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, reason_ptr: i32, reason_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     reason_ptr: i32,
+                     reason_len: i32| {
                         let player_uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        let reason = if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        let reason = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; reason_len.max(0) as usize];
                             if mem.read(&caller, reason_ptr as usize, &mut buf).is_ok() {
@@ -1169,14 +1277,15 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, msg_ptr: i32, msg_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; msg_len.max(0) as usize];
-                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    crate::virtual_queue::broadcast_chat(s);
-                                }
+                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::broadcast_chat(s);
                             }
                         }
                     },
@@ -1191,20 +1300,25 @@ impl WasmPluginInstance {
                 "quill_send_message",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, msg_ptr: i32, msg_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     msg_ptr: i32,
+                     msg_len: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; msg_len.max(0) as usize];
-                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    crate::virtual_queue::send_message(target, s);
-                                }
+                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::send_message(target, s);
                             }
                         }
                     },
@@ -1219,17 +1333,24 @@ impl WasmPluginInstance {
                 "quill_find_player_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, buf_ptr: i32, max_len: i32| -> i32 {
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         if let Some(name) = crate::manager::find_player_name_by_uuid(uuid) {
                             let bytes = name.as_bytes();
                             let copy_len = bytes.len().min(max_len.max(0) as usize);
-                            if let Some(mem) =
-                                caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            if let Some(mem) = caller
+                                .get_export("memory")
+                                .and_then(wasmi::Extern::into_memory)
+                                && mem
+                                    .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                    .is_ok()
                             {
-                                if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                    return copy_len as i32;
-                                }
+                                return copy_len as i32;
                             }
                         }
                         -1
@@ -1245,9 +1366,15 @@ impl WasmPluginInstance {
                 "quill_find_player_uuid",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, hi_ptr: i32, lo_ptr: i32| -> i32 {
-                        let name = if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     hi_ptr: i32,
+                     lo_ptr: i32|
+                     -> i32 {
+                        let name = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; name_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut buf).is_ok() {
@@ -1261,14 +1388,13 @@ impl WasmPluginInstance {
                         if let Some((uuid, _)) = crate::manager::find_player_by_name(&name) {
                             let hi = ((uuid >> 64) as i64).to_le_bytes();
                             let lo = (uuid as i64).to_le_bytes();
-                            if let Some(mem) =
-                                caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            if let Some(mem) = caller
+                                .get_export("memory")
+                                .and_then(wasmi::Extern::into_memory)
+                                && mem.write(&mut caller, hi_ptr as usize, &hi).is_ok()
+                                && mem.write(&mut caller, lo_ptr as usize, &lo).is_ok()
                             {
-                                if mem.write(&mut caller, hi_ptr as usize, &hi).is_ok()
-                                    && mem.write(&mut caller, lo_ptr as usize, &lo).is_ok()
-                                {
-                                    return 1;
-                                }
+                                return 1;
                             }
                         }
                         0
@@ -1295,17 +1421,23 @@ impl WasmPluginInstance {
                 "quill_get_online_player_at",
                 wasmi::Func::wrap(
                     &mut store,
-                    |mut caller: wasmi::Caller<WasmStoreData>, idx: i32, buf_ptr: i32, max_len: i32| -> i32 {
+                    |mut caller: wasmi::Caller<WasmStoreData>,
+                     idx: i32,
+                     buf_ptr: i32,
+                     max_len: i32|
+                     -> i32 {
                         let names = crate::manager::get_online_player_names();
                         if idx >= 0 && (idx as usize) < names.len() {
                             let bytes = names[idx as usize].as_bytes();
                             let copy_len = bytes.len().min(max_len.max(0) as usize);
-                            if let Some(mem) =
-                                caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                            if let Some(mem) = caller
+                                .get_export("memory")
+                                .and_then(wasmi::Extern::into_memory)
+                                && mem
+                                    .write(&mut caller, buf_ptr as usize, &bytes[..copy_len])
+                                    .is_ok()
                             {
-                                if mem.write(&mut caller, buf_ptr as usize, &bytes[..copy_len]).is_ok() {
-                                    return copy_len as i32;
-                                }
+                                return copy_len as i32;
                             }
                         }
                         -1
@@ -1321,19 +1453,29 @@ impl WasmPluginInstance {
                 "quill_has_permission",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, node_ptr: i32, node_len: i32| -> i32 {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     node_ptr: i32,
+                     node_len: i32|
+                     -> i32 {
                         if uuid_hi == 0 && uuid_lo == 0 {
                             return 1;
                         }
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; node_len.max(0) as usize];
-                            if mem.read(&caller, node_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(node) = std::str::from_utf8(&buf) {
-                                    return if crate::manager::has_permission(uuid, node) { 1 } else { 0 };
-                                }
+                            if mem.read(&caller, node_ptr as usize, &mut buf).is_ok()
+                                && let Ok(node) = std::str::from_utf8(&buf)
+                            {
+                                return if crate::manager::has_permission(uuid, node) {
+                                    1
+                                } else {
+                                    0
+                                };
                             }
                         }
                         0
@@ -1349,21 +1491,29 @@ impl WasmPluginInstance {
                 "quill_set_permission",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, name_ptr: i32, name_len: i32, node_ptr: i32, node_len: i32, val: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     name_ptr: i32,
+                     name_len: i32,
+                     node_ptr: i32,
+                     node_len: i32,
+                     val: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut name_buf = vec![0u8; name_len.max(0) as usize];
                             let mut node_buf = vec![0u8; node_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut name_buf).is_ok()
                                 && mem.read(&caller, node_ptr as usize, &mut node_buf).is_ok()
+                                && let (Ok(name), Ok(node)) = (
+                                    std::str::from_utf8(&name_buf),
+                                    std::str::from_utf8(&node_buf),
+                                )
                             {
-                                if let (Ok(name), Ok(node)) =
-                                    (std::str::from_utf8(&name_buf), std::str::from_utf8(&node_buf))
-                                {
-                                    crate::manager::set_user_permission(uuid, name, node, val != 0);
-                                }
+                                crate::manager::set_user_permission(uuid, name, node, val != 0);
                             }
                         }
                     },
@@ -1378,16 +1528,21 @@ impl WasmPluginInstance {
                 "quill_unset_permission",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, node_ptr: i32, node_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     node_ptr: i32,
+                     node_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut node_buf = vec![0u8; node_len.max(0) as usize];
-                            if mem.read(&caller, node_ptr as usize, &mut node_buf).is_ok() {
-                                if let Ok(node) = std::str::from_utf8(&node_buf) {
-                                    crate::manager::unset_user_permission(uuid, node);
-                                }
+                            if mem.read(&caller, node_ptr as usize, &mut node_buf).is_ok()
+                                && let Ok(node) = std::str::from_utf8(&node_buf)
+                            {
+                                crate::manager::unset_user_permission(uuid, node);
                             }
                         }
                     },
@@ -1402,16 +1557,22 @@ impl WasmPluginInstance {
                 "quill_set_player_op",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, name_ptr: i32, name_len: i32, op: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     name_ptr: i32,
+                     name_len: i32,
+                     op: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut name_buf = vec![0u8; name_len.max(0) as usize];
-                            if mem.read(&caller, name_ptr as usize, &mut name_buf).is_ok() {
-                                if let Ok(name) = std::str::from_utf8(&name_buf) {
-                                    crate::manager::set_player_op(uuid, name, op != 0);
-                                }
+                            if mem.read(&caller, name_ptr as usize, &mut name_buf).is_ok()
+                                && let Ok(name) = std::str::from_utf8(&name_buf)
+                            {
+                                crate::manager::set_player_op(uuid, name, op != 0);
                             }
                         }
                     },
@@ -1428,7 +1589,11 @@ impl WasmPluginInstance {
                     &mut store,
                     |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64| -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if crate::manager::is_player_op(uuid) { 1 } else { 0 }
+                        if crate::manager::is_player_op(uuid) {
+                            1
+                        } else {
+                            0
+                        }
                     },
                 ),
             )
@@ -1441,16 +1606,21 @@ impl WasmPluginInstance {
                 "quill_send_action_bar",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, msg_ptr: i32, msg_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     msg_ptr: i32,
+                     msg_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; msg_len.max(0) as usize];
-                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(msg) = std::str::from_utf8(&buf) {
-                                    crate::virtual_queue::send_action_bar(uuid, msg);
-                                }
+                            if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok()
+                                && let Ok(msg) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::send_action_bar(uuid, msg);
                             }
                         }
                     },
@@ -1465,13 +1635,21 @@ impl WasmPluginInstance {
                 "quill_send_title",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, title_ptr: i32, title_len: i32, sub_ptr: i32, sub_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     title_ptr: i32,
+                     title_len: i32,
+                     sub_ptr: i32,
+                     sub_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; title_len.max(0) as usize];
-                            let title = if mem.read(&caller, title_ptr as usize, &mut tbuf).is_ok() {
+                            let title = if mem.read(&caller, title_ptr as usize, &mut tbuf).is_ok()
+                            {
                                 std::str::from_utf8(&tbuf).unwrap_or("").to_string()
                             } else {
                                 String::new()
@@ -1515,7 +1693,10 @@ impl WasmPluginInstance {
                 "quill_set_flying",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, flying: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     flying: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::virtual_queue::set_player_flying(uuid, flying != 0);
                     },
@@ -1530,7 +1711,12 @@ impl WasmPluginInstance {
                 "quill_set_player_health",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, health_bits: i32, food: i32, sat_bits: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     health_bits: i32,
+                     food: i32,
+                     sat_bits: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let health = f32::from_bits(health_bits as u32);
                         let sat = f32::from_bits(sat_bits as u32);
@@ -1547,7 +1733,12 @@ impl WasmPluginInstance {
                 "quill_set_player_velocity",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, vx_bits: i64, vy_bits: i64, vz_bits: i64| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     vx_bits: i64,
+                     vy_bits: i64,
+                     vz_bits: i64| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let vx = f64::from_bits(vx_bits as u64);
                         let vy = f64::from_bits(vy_bits as u64);
@@ -1564,8 +1755,16 @@ impl WasmPluginInstance {
                 "quill_spawn_entity",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, kind_ptr: i32, kind_len: i32, x_bits: i64, y_bits: i64, z_bits: i64| {
-                        let kind = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     kind_ptr: i32,
+                     kind_len: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64| {
+                        let kind = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; kind_len.max(0) as usize];
                             if mem.read(&caller, kind_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -1593,7 +1792,10 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, amount_bits: i32| {
-                        crate::virtual_queue::damage_entity(entity_id, f32::from_bits(amount_bits as u32));
+                        crate::virtual_queue::damage_entity(
+                            entity_id,
+                            f32::from_bits(amount_bits as u32),
+                        );
                     },
                 ),
             )
@@ -1605,9 +1807,18 @@ impl WasmPluginInstance {
                 "quill_add_potion_effect",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, eff_ptr: i32, eff_len: i32, duration: i32, amplifier: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     eff_ptr: i32,
+                     eff_len: i32,
+                     duration: i32,
+                     amplifier: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        let effect = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        let effect = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; eff_len.max(0) as usize];
                             if mem.read(&caller, eff_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -1643,7 +1854,10 @@ impl WasmPluginInstance {
                 "quill_give_experience",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     amount: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::virtual_queue::give_experience(uuid, amount);
                     },
@@ -1657,7 +1871,10 @@ impl WasmPluginInstance {
                 "quill_set_food_level",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, food_level: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     food_level: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::virtual_queue::set_food_level(uuid, food_level);
                     },
@@ -1672,7 +1889,10 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, msg_ptr: i32, msg_len: i32| {
-                        let msg = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        let msg = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; msg_len.max(0) as usize];
                             if mem.read(&caller, msg_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -1695,7 +1915,10 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, cmd_ptr: i32, cmd_len: i32| {
-                        let cmd = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        let cmd = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; cmd_len.max(0) as usize];
                             if mem.read(&caller, cmd_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -1718,8 +1941,15 @@ impl WasmPluginInstance {
                 "quill_schedule_later",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, cb_ptr: i32, cb_len: i32, delay: i64| -> i64 {
-                        let cb = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          cb_ptr: i32,
+                          cb_len: i32,
+                          delay: i64|
+                          -> i64 {
+                        let cb = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; cb_len.max(0) as usize];
                             if mem.read(&caller, cb_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -1729,7 +1959,11 @@ impl WasmPluginInstance {
                         } else {
                             String::new()
                         };
-                        crate::manager::schedule_later(&sched_plugin_later, &cb, delay.max(1) as u64) as i64
+                        crate::manager::schedule_later(
+                            &sched_plugin_later,
+                            &cb,
+                            delay.max(1) as u64,
+                        ) as i64
                     },
                 ),
             )
@@ -1742,8 +1976,16 @@ impl WasmPluginInstance {
                 "quill_schedule_timer",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, cb_ptr: i32, cb_len: i32, delay: i64, period: i64| -> i64 {
-                        let cb = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          cb_ptr: i32,
+                          cb_len: i32,
+                          delay: i64,
+                          period: i64|
+                          -> i64 {
+                        let cb = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; cb_len.max(0) as usize];
                             if mem.read(&caller, cb_ptr as usize, &mut buf).is_ok() {
                                 std::str::from_utf8(&buf).unwrap_or("").to_string()
@@ -1783,7 +2025,13 @@ impl WasmPluginInstance {
                 "quill_spawn_item_display",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, item_id: i32, custom_model_data: i32, x_bits: i64, y_bits: i64, z_bits: i64| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     item_id: i32,
+                     custom_model_data: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64| {
                         let mut item = quill_api::item::ItemStack::new(item_id, 1);
                         if custom_model_data > 0 {
                             item.custom_model_data = Some(custom_model_data);
@@ -1858,7 +2106,11 @@ impl WasmPluginInstance {
                 "quill_set_entity_equipment",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, slot: i32, item_id: i32, custom_model_data: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     slot: i32,
+                     item_id: i32,
+                     custom_model_data: i32| {
                         let item = if item_id > 0 {
                             let mut st = quill_api::item::ItemStack::new(item_id, 1);
                             if custom_model_data > 0 {
@@ -1868,7 +2120,12 @@ impl WasmPluginInstance {
                         } else {
                             None
                         };
-                        crate::virtual_queue::set_entity_equipment(None, entity_id, slot.clamp(0, 255) as u8, item);
+                        crate::virtual_queue::set_entity_equipment(
+                            None,
+                            entity_id,
+                            slot.clamp(0, 255) as u8,
+                            item,
+                        );
                     },
                 ),
             )
@@ -1948,7 +2205,14 @@ impl WasmPluginInstance {
                 "quill_fill_cuboid",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, min_x: i32, min_y: i32, min_z: i32, max_x: i32, max_y: i32, max_z: i32, state_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     min_x: i32,
+                     min_y: i32,
+                     min_z: i32,
+                     max_x: i32,
+                     max_y: i32,
+                     max_z: i32,
+                     state_id: i32| {
                         crate::virtual_queue::fill_cuboid(
                             [min_x, min_y, min_z],
                             [max_x, max_y, max_z],
@@ -1965,7 +2229,11 @@ impl WasmPluginInstance {
                 "quill_chunk_set_block",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, state_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     state_id: i32| {
                         crate::manager::chunk_gen_set_block(x, y, z, state_id as u32);
                     },
                 ),
@@ -1978,8 +2246,15 @@ impl WasmPluginInstance {
                 "quill_pack_add_file",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, path_ptr: i32, path_len: i32, data_ptr: i32, data_len: i32| {
-                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     path_ptr: i32,
+                     path_len: i32,
+                     data_ptr: i32,
+                     data_len: i32| {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut pbuf = vec![0u8; path_len.max(0) as usize];
                             let mut dbuf = vec![0u8; data_len.max(0) as usize];
                             if mem.read(&caller, path_ptr as usize, &mut pbuf).is_ok()
@@ -2013,7 +2288,12 @@ impl WasmPluginInstance {
                 "quill_get_block_container_slot_id",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, slot: i32| -> i32 {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     slot: i32|
+                     -> i32 {
                         crate::manager::get_block_container_slot(x, y, z, slot.max(0) as usize).0
                     },
                 ),
@@ -2026,7 +2306,12 @@ impl WasmPluginInstance {
                 "quill_get_block_container_slot_count",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, slot: i32| -> i32 {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     slot: i32|
+                     -> i32 {
                         crate::manager::get_block_container_slot(x, y, z, slot.max(0) as usize).1
                     },
                 ),
@@ -2039,10 +2324,20 @@ impl WasmPluginInstance {
                 "quill_set_block_container_slot",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, slot: i32, item_id: i32, count: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     slot: i32,
+                     item_id: i32,
+                     count: i32| {
                         let item = (item_id > 0 && count > 0)
                             .then(|| quill_api::item::ItemStack::new(item_id, count));
-                        crate::virtual_queue::set_block_container_slot([x, y, z], slot.max(0) as usize, item);
+                        crate::virtual_queue::set_block_container_slot(
+                            [x, y, z],
+                            slot.max(0) as usize,
+                            item,
+                        );
                     },
                 ),
             )
@@ -2054,12 +2349,24 @@ impl WasmPluginInstance {
                 "quill_teleport_player_world",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, w_ptr: i32, w_len: i32, x_bits: i64, y_bits: i64, z_bits: i64| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     w_ptr: i32,
+                     w_len: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        let world = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        let world = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; w_len.max(0) as usize];
                             if mem.read(&caller, w_ptr as usize, &mut buf).is_ok() {
-                                std::str::from_utf8(&buf).unwrap_or("minecraft:overworld").to_string()
+                                std::str::from_utf8(&buf)
+                                    .unwrap_or("minecraft:overworld")
+                                    .to_string()
                             } else {
                                 "minecraft:overworld".to_string()
                             }
@@ -2103,10 +2410,15 @@ impl WasmPluginInstance {
                             Some(((target_hi as u128) << 64) | (target_lo as u64 as u128))
                         };
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        let name = if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        let name = if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; name_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut buf).is_ok() {
-                                std::str::from_utf8(&buf).unwrap_or("ReplayGhost").to_string()
+                                std::str::from_utf8(&buf)
+                                    .unwrap_or("ReplayGhost")
+                                    .to_string()
                             } else {
                                 "ReplayGhost".to_string()
                             }
@@ -2136,15 +2448,27 @@ impl WasmPluginInstance {
                 "quill_save_file",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, data_ptr: i32, data_len: i32| -> i32 {
-                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          name_ptr: i32,
+                          name_len: i32,
+                          data_ptr: i32,
+                          data_len: i32|
+                          -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut nbuf = vec![0u8; name_len.max(0) as usize];
                             let mut dbuf = vec![0u8; data_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
                                 && mem.read(&caller, data_ptr as usize, &mut dbuf).is_ok()
                                 && let Ok(fname) = std::str::from_utf8(&nbuf)
                             {
-                                return i32::from(crate::manager::save_plugin_file(&file_plugin, fname, &dbuf));
+                                return i32::from(crate::manager::save_plugin_file(
+                                    &file_plugin,
+                                    fname,
+                                    &dbuf,
+                                ));
                             }
                         }
                         0
@@ -2168,7 +2492,10 @@ impl WasmPluginInstance {
                      max_x: i32,
                      max_y: i32,
                      max_z: i32| {
-                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut buf = vec![0u8; name_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut buf).is_ok()
                                 && let Ok(name) = std::str::from_utf8(&buf)
@@ -2191,8 +2518,16 @@ impl WasmPluginInstance {
                 "quill_load_schematic",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, path_ptr: i32, path_len: i32| -> i32 {
-                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     path_ptr: i32,
+                     path_len: i32|
+                     -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut nbuf = vec![0u8; name_len.max(0) as usize];
                             let mut pbuf = vec![0u8; path_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
@@ -2215,8 +2550,18 @@ impl WasmPluginInstance {
                 "quill_paste_schematic",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32, x: i32, y: i32, z: i32, ignore_air: i32| -> i32 {
-                        if let Some(mem) = caller.get_export("memory").and_then(wasmi::Extern::into_memory) {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     name_ptr: i32,
+                     name_len: i32,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     ignore_air: i32|
+                     -> i32 {
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                        {
                             let mut nbuf = vec![0u8; name_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
                                 && let Ok(name) = std::str::from_utf8(&nbuf)
@@ -2243,7 +2588,17 @@ impl WasmPluginInstance {
                 "quill_play_sound",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, sound_ptr: i32, sound_len: i32, category: i32, x_bits: i64, y_bits: i64, z_bits: i64, vol_bits: i32, pitch_bits: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     sound_ptr: i32,
+                     sound_len: i32,
+                     category: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64,
+                     vol_bits: i32,
+                     pitch_bits: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -2254,14 +2609,17 @@ impl WasmPluginInstance {
                         let z = f64::from_bits(z_bits as u64);
                         let vol = f32::from_bits(vol_bits as u32);
                         let pitch = f32::from_bits(pitch_bits as u32);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; sound_len.max(0) as usize];
-                            if mem.read(&caller, sound_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(snd) = std::str::from_utf8(&buf) {
-                                    crate::virtual_queue::play_sound(target, snd, category, x, y, z, vol, pitch);
-                                }
+                            if mem.read(&caller, sound_ptr as usize, &mut buf).is_ok()
+                                && let Ok(snd) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::play_sound(
+                                    target, snd, category, x, y, z, vol, pitch,
+                                );
                             }
                         }
                     },
@@ -2276,7 +2634,18 @@ impl WasmPluginInstance {
                 "quill_spawn_particle",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, particle_id: i32, x_bits: i64, y_bits: i64, z_bits: i64, ox_bits: i32, oy_bits: i32, oz_bits: i32, count: i32, speed_bits: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     particle_id: i32,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64,
+                     ox_bits: i32,
+                     oy_bits: i32,
+                     oz_bits: i32,
+                     count: i32,
+                     speed_bits: i32| {
                         let target = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
@@ -2289,7 +2658,18 @@ impl WasmPluginInstance {
                         let oy = f32::from_bits(oy_bits as u32);
                         let oz = f32::from_bits(oz_bits as u32);
                         let speed = f32::from_bits(speed_bits as u32);
-                        crate::virtual_queue::spawn_particle(target, particle_id, x, y, z, ox, oy, oz, count, speed);
+                        crate::virtual_queue::spawn_particle(
+                            target,
+                            particle_id,
+                            x,
+                            y,
+                            z,
+                            ox,
+                            oy,
+                            oz,
+                            count,
+                            speed,
+                        );
                     },
                 ),
             )
@@ -2302,7 +2682,12 @@ impl WasmPluginInstance {
                 "quill_create_explosion",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x_bits: i64, y_bits: i64, z_bits: i64, power_bits: i32, fire: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x_bits: i64,
+                     y_bits: i64,
+                     z_bits: i64,
+                     power_bits: i32,
+                     fire: i32| {
                         let x = f64::from_bits(x_bits as u64);
                         let y = f64::from_bits(y_bits as u64);
                         let z = f64::from_bits(z_bits as u64);
@@ -2348,9 +2733,16 @@ impl WasmPluginInstance {
                 "quill_give_item",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, item_id: i32, count: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     item_id: i32,
+                     count: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        crate::virtual_queue::give_item(uuid, quill_api::ItemStack::new(item_id, count));
+                        crate::virtual_queue::give_item(
+                            uuid,
+                            quill_api::ItemStack::new(item_id, count),
+                        );
                     },
                 ),
             )
@@ -2362,16 +2754,22 @@ impl WasmPluginInstance {
                 "quill_give_item_named",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, item_ptr: i32, item_len: i32, count: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     item_ptr: i32,
+                     item_len: i32,
+                     count: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; item_len.max(0) as usize];
-                            if mem.read(&caller, item_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(item) = std::str::from_utf8(&buf) {
-                                    crate::virtual_queue::give_item_named(uuid, item, count);
-                                }
+                            if mem.read(&caller, item_ptr as usize, &mut buf).is_ok()
+                                && let Ok(item) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::give_item_named(uuid, item, count);
                             }
                         }
                     },
@@ -2386,16 +2784,28 @@ impl WasmPluginInstance {
                 "quill_open_inventory",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, container_id: i32, menu_type: i32, title_ptr: i32, title_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     container_id: i32,
+                     menu_type: i32,
+                     title_ptr: i32,
+                     title_len: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; title_len.max(0) as usize];
-                            if mem.read(&caller, title_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(title) = std::str::from_utf8(&buf) {
-                                    crate::virtual_queue::open_inventory(uuid, container_id, menu_type, title);
-                                }
+                            if mem.read(&caller, title_ptr as usize, &mut buf).is_ok()
+                                && let Ok(title) = std::str::from_utf8(&buf)
+                            {
+                                crate::virtual_queue::open_inventory(
+                                    uuid,
+                                    container_id,
+                                    menu_type,
+                                    title,
+                                );
                             }
                         }
                     },
@@ -2410,14 +2820,25 @@ impl WasmPluginInstance {
                 "quill_set_container_slot",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, container_id: i32, slot: i32, item_id: i32, count: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     container_id: i32,
+                     slot: i32,
+                     item_id: i32,
+                     count: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         let item = if item_id <= 0 || count <= 0 {
                             None
                         } else {
                             Some(quill_api::ItemStack::new(item_id, count))
                         };
-                        crate::virtual_queue::set_container_slot(uuid, container_id, slot as i16, item);
+                        crate::virtual_queue::set_container_slot(
+                            uuid,
+                            container_id,
+                            slot as i16,
+                            item,
+                        );
                     },
                 ),
             )
@@ -2435,28 +2856,28 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     move |caller: wasmi::Caller<WasmStoreData>, name_ptr: i32, name_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; name_len.max(0) as usize];
-                            if mem.read(&caller, name_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(name) = std::str::from_utf8(&buf) {
-                                    let clean = name.trim().trim_start_matches('/').to_string();
-                                    if !clean.is_empty() {
-                                        if let Some(inst) = *reg_inst_cell.lock().unwrap() {
-                                            if let Some(s) = reg_store_cell.lock().unwrap().clone() {
-                                                let cmd = Arc::new(WasmCommand {
-                                                    plugin_name: reg_plugin_name.clone(),
-                                                    name: clean,
-                                                    args_spec: Vec::new(),
-                                                    store: s,
-                                                    instance: inst,
-                                                    data: reg_data.clone(),
-                                                });
-                                                crate::manager::register_plugin_command(&reg_plugin_name, cmd);
-                                            }
-                                        }
-                                    }
+                            if mem.read(&caller, name_ptr as usize, &mut buf).is_ok()
+                                && let Ok(name) = std::str::from_utf8(&buf)
+                            {
+                                let clean = name.trim().trim_start_matches('/').to_string();
+                                if !clean.is_empty()
+                                    && let Some(inst) = *reg_inst_cell.lock().unwrap()
+                                    && let Some(s) = reg_store_cell.lock().unwrap().clone()
+                                {
+                                    let cmd = Arc::new(WasmCommand {
+                                        plugin_name: reg_plugin_name.clone(),
+                                        name: clean,
+                                        args_spec: Vec::new(),
+                                        store: s,
+                                        instance: inst,
+                                        data: reg_data.clone(),
+                                    });
+                                    crate::manager::register_plugin_command(&reg_plugin_name, cmd);
                                 }
                             }
                         }
@@ -2518,22 +2939,20 @@ impl WasmPluginInstance {
                         if clean.is_empty() {
                             return;
                         }
-                        let args_spec: Vec<CommandArg> = args
-                            .split(',')
-                            .filter_map(CommandArg::from_name)
-                            .collect();
-                        if let Some(inst) = *reg_args_inst_cell.lock().unwrap() {
-                            if let Some(s) = reg_args_store_cell.lock().unwrap().clone() {
-                                let cmd = Arc::new(WasmCommand {
-                                    plugin_name: reg_args_plugin_name.clone(),
-                                    name: clean,
-                                    args_spec,
-                                    store: s,
-                                    instance: inst,
-                                    data: reg_args_data.clone(),
-                                });
-                                crate::manager::register_plugin_command(&reg_args_plugin_name, cmd);
-                            }
+                        let args_spec: Vec<CommandArg> =
+                            args.split(',').filter_map(CommandArg::from_name).collect();
+                        if let Some(inst) = *reg_args_inst_cell.lock().unwrap()
+                            && let Some(s) = reg_args_store_cell.lock().unwrap().clone()
+                        {
+                            let cmd = Arc::new(WasmCommand {
+                                plugin_name: reg_args_plugin_name.clone(),
+                                name: clean,
+                                args_spec,
+                                store: s,
+                                instance: inst,
+                                data: reg_args_data.clone(),
+                            });
+                            crate::manager::register_plugin_command(&reg_args_plugin_name, cmd);
                         }
                     },
                 ),
@@ -2560,22 +2979,20 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut nbuf = vec![0u8; name_len.max(0) as usize];
                             let mut tbuf = vec![0u8; title_len.max(0) as usize];
                             if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
                                 && mem.read(&caller, title_ptr as usize, &mut tbuf).is_ok()
+                                && let (Ok(name), Ok(title)) =
+                                    (std::str::from_utf8(&nbuf), std::str::from_utf8(&tbuf))
                             {
-                                if let (Ok(name), Ok(title)) = (
-                                    std::str::from_utf8(&nbuf),
-                                    std::str::from_utf8(&tbuf),
-                                ) {
-                                    crate::virtual_queue::set_scoreboard_objective(
-                                        target, name, title, slot,
-                                    );
-                                }
+                                crate::virtual_queue::set_scoreboard_objective(
+                                    target, name, title, slot,
+                                );
                             }
                         }
                     },
@@ -2603,22 +3020,20 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut obuf = vec![0u8; obj_len.max(0) as usize];
                             let mut ownbuf = vec![0u8; owner_len.max(0) as usize];
                             if mem.read(&caller, obj_ptr as usize, &mut obuf).is_ok()
                                 && mem.read(&caller, owner_ptr as usize, &mut ownbuf).is_ok()
+                                && let (Ok(obj), Ok(owner)) =
+                                    (std::str::from_utf8(&obuf), std::str::from_utf8(&ownbuf))
                             {
-                                if let (Ok(obj), Ok(owner)) = (
-                                    std::str::from_utf8(&obuf),
-                                    std::str::from_utf8(&ownbuf),
-                                ) {
-                                    crate::virtual_queue::set_scoreboard_score(
-                                        target, obj, owner, score,
-                                    );
-                                }
+                                crate::virtual_queue::set_scoreboard_score(
+                                    target, obj, owner, score,
+                                );
                             }
                         }
                     },
@@ -2645,28 +3060,29 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut ownbuf = vec![0u8; owner_len.max(0) as usize];
-                            if mem.read(&caller, owner_ptr as usize, &mut ownbuf).is_ok() {
-                                if let Ok(owner) = std::str::from_utf8(&ownbuf) {
-                                    let obj = if obj_len > 0 {
-                                        let mut obuf = vec![0u8; obj_len as usize];
-                                        if mem.read(&caller, obj_ptr as usize, &mut obuf).is_ok() {
-                                            std::str::from_utf8(&obuf).ok().map(|s| s.to_string())
-                                        } else {
-                                            None
-                                        }
+                            if mem.read(&caller, owner_ptr as usize, &mut ownbuf).is_ok()
+                                && let Ok(owner) = std::str::from_utf8(&ownbuf)
+                            {
+                                let obj = if obj_len > 0 {
+                                    let mut obuf = vec![0u8; obj_len as usize];
+                                    if mem.read(&caller, obj_ptr as usize, &mut obuf).is_ok() {
+                                        std::str::from_utf8(&obuf).ok().map(|s| s.to_string())
                                     } else {
                                         None
-                                    };
-                                    crate::virtual_queue::reset_scoreboard_score(
-                                        target,
-                                        obj.as_deref(),
-                                        owner,
-                                    );
-                                }
+                                    }
+                                } else {
+                                    None
+                                };
+                                crate::virtual_queue::reset_scoreboard_score(
+                                    target,
+                                    obj.as_deref(),
+                                    owner,
+                                );
                             }
                         }
                     },
@@ -2698,65 +3114,67 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut nbuf = vec![0u8; name_len.max(0) as usize];
-                            if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok() {
-                                if let Ok(name) = std::str::from_utf8(&nbuf) {
-                                    let prefix = if prefix_len > 0 {
-                                        let mut pbuf = vec![0u8; prefix_len as usize];
-                                        if mem.read(&caller, prefix_ptr as usize, &mut pbuf).is_ok() {
-                                            std::str::from_utf8(&pbuf).ok().map(|s| s.to_string())
-                                        } else {
-                                            None
-                                        }
+                            if mem.read(&caller, name_ptr as usize, &mut nbuf).is_ok()
+                                && let Ok(name) = std::str::from_utf8(&nbuf)
+                            {
+                                let prefix = if prefix_len > 0 {
+                                    let mut pbuf = vec![0u8; prefix_len as usize];
+                                    if mem.read(&caller, prefix_ptr as usize, &mut pbuf).is_ok() {
+                                        std::str::from_utf8(&pbuf).ok().map(|s| s.to_string())
                                     } else {
                                         None
-                                    };
-                                    let suffix = if suffix_len > 0 {
-                                        let mut sbuf = vec![0u8; suffix_len as usize];
-                                        if mem.read(&caller, suffix_ptr as usize, &mut sbuf).is_ok() {
-                                            std::str::from_utf8(&sbuf).ok().map(|s| s.to_string())
-                                        } else {
-                                            None
-                                        }
+                                    }
+                                } else {
+                                    None
+                                };
+                                let suffix = if suffix_len > 0 {
+                                    let mut sbuf = vec![0u8; suffix_len as usize];
+                                    if mem.read(&caller, suffix_ptr as usize, &mut sbuf).is_ok() {
+                                        std::str::from_utf8(&sbuf).ok().map(|s| s.to_string())
                                     } else {
                                         None
-                                    };
-                                    let players = if players_len > 0 {
-                                        let mut plbuf = vec![0u8; players_len as usize];
-                                        if mem.read(&caller, players_ptr as usize, &mut plbuf).is_ok() {
-                                            if let Ok(s) = std::str::from_utf8(&plbuf) {
-                                                let trimmed = s.trim();
-                                                if trimmed.starts_with('[') {
-                                                    serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_default()
-                                                } else {
-                                                    trimmed
-                                                        .split([',', ';', '\n'])
-                                                        .map(|p| p.trim().to_string())
-                                                        .filter(|p| !p.is_empty())
-                                                        .collect()
-                                                }
+                                    }
+                                } else {
+                                    None
+                                };
+                                let players = if players_len > 0 {
+                                    let mut plbuf = vec![0u8; players_len as usize];
+                                    if mem.read(&caller, players_ptr as usize, &mut plbuf).is_ok() {
+                                        if let Ok(s) = std::str::from_utf8(&plbuf) {
+                                            let trimmed = s.trim();
+                                            if trimmed.starts_with('[') {
+                                                serde_json::from_str::<Vec<String>>(trimmed)
+                                                    .unwrap_or_default()
                                             } else {
-                                                Vec::new()
+                                                trimmed
+                                                    .split([',', ';', '\n'])
+                                                    .map(|p| p.trim().to_string())
+                                                    .filter(|p| !p.is_empty())
+                                                    .collect()
                                             }
                                         } else {
                                             Vec::new()
                                         }
                                     } else {
                                         Vec::new()
-                                    };
-                                    let color_opt = if color >= 0 { Some(color) } else { None };
-                                    crate::virtual_queue::set_scoreboard_team(
-                                        target,
-                                        name,
-                                        prefix.as_deref(),
-                                        suffix.as_deref(),
-                                        color_opt,
-                                        players,
-                                    );
-                                }
+                                    }
+                                } else {
+                                    Vec::new()
+                                };
+                                let color_opt = if color >= 0 { Some(color) } else { None };
+                                crate::virtual_queue::set_scoreboard_team(
+                                    target,
+                                    name,
+                                    prefix.as_deref(),
+                                    suffix.as_deref(),
+                                    color_opt,
+                                    players,
+                                );
                             }
                         }
                     },
@@ -2788,21 +3206,17 @@ impl WasmPluginInstance {
                         };
                         let bar_id = ((bar_hi as u128) << 64) | (bar_lo as u64 as u128);
                         let progress = f32::from_bits(progress_bits as u32);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; title_len.max(0) as usize];
-                            if mem.read(&caller, title_ptr as usize, &mut tbuf).is_ok() {
-                                if let Ok(title) = std::str::from_utf8(&tbuf) {
-                                    crate::virtual_queue::show_boss_bar(
-                                        target,
-                                        bar_id,
-                                        title,
-                                        progress,
-                                        color,
-                                        overlay,
-                                    );
-                                }
+                            if mem.read(&caller, title_ptr as usize, &mut tbuf).is_ok()
+                                && let Ok(title) = std::str::from_utf8(&tbuf)
+                            {
+                                crate::virtual_queue::show_boss_bar(
+                                    target, bar_id, title, progress, color, overlay,
+                                );
                             }
                         }
                     },
@@ -2881,26 +3295,24 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut tbuf = vec![0u8; title_len.max(0) as usize];
                             let mut dbuf = vec![0u8; desc_len.max(0) as usize];
                             if mem.read(&caller, title_ptr as usize, &mut tbuf).is_ok()
                                 && mem.read(&caller, desc_ptr as usize, &mut dbuf).is_ok()
+                                && let (Ok(title), Ok(desc)) =
+                                    (std::str::from_utf8(&tbuf), std::str::from_utf8(&dbuf))
                             {
-                                if let (Ok(title), Ok(desc)) = (
-                                    std::str::from_utf8(&tbuf),
-                                    std::str::from_utf8(&dbuf),
-                                ) {
-                                    crate::virtual_queue::send_toast(
-                                        target,
-                                        title,
-                                        desc,
-                                        icon_item_id as u32,
-                                        frame,
-                                    );
-                                }
+                                crate::virtual_queue::send_toast(
+                                    target,
+                                    title,
+                                    desc,
+                                    icon_item_id as u32,
+                                    frame,
+                                );
                             }
                         }
                     },
@@ -2930,8 +3342,9 @@ impl WasmPluginInstance {
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut colors = vec![0u8; colors_len.max(0) as usize];
                             if mem.read(&caller, colors_ptr as usize, &mut colors).is_ok() {
@@ -2962,18 +3375,20 @@ impl WasmPluginInstance {
                         if count <= 0 {
                             return;
                         }
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let byte_len = (count as usize) * 16;
                             let mut buf = vec![0u8; byte_len];
                             if mem.read(&caller, blocks_ptr as usize, &mut buf).is_ok() {
                                 let mut blocks = Vec::with_capacity(count as usize);
-                                for chunk in buf.chunks_exact(16) {
+                                for chunk in buf.as_chunks::<16>().0 {
                                     let x = i32::from_le_bytes(chunk[0..4].try_into().unwrap());
                                     let y = i32::from_le_bytes(chunk[4..8].try_into().unwrap());
                                     let z = i32::from_le_bytes(chunk[8..12].try_into().unwrap());
-                                    let state = u32::from_le_bytes(chunk[12..16].try_into().unwrap());
+                                    let state =
+                                        u32::from_le_bytes(chunk[12..16].try_into().unwrap());
                                     blocks.push((quill_api::BlockPos::new(x, y, z), state));
                                 }
                                 crate::virtual_queue::set_block_batch(blocks);
@@ -2992,36 +3407,33 @@ impl WasmPluginInstance {
             .define(
                 "env",
                 "quill_register_permission_hook",
-                wasmi::Func::wrap(
-                    &mut store,
-                    move |_caller: wasmi::Caller<WasmStoreData>| {
-                        let store_cell = perm_store_cell.clone();
-                        let inst_cell = perm_inst_cell.clone();
-                        let d_cell = perm_data.clone();
-                        crate::manager::set_permission_hook(Some(Arc::new(move |uuid, node| {
-                            if let Ok(mut d) = d_cell.lock() {
-                                d.active_permission_node = node.to_string();
+                wasmi::Func::wrap(&mut store, move |_caller: wasmi::Caller<WasmStoreData>| {
+                    let store_cell = perm_store_cell.clone();
+                    let inst_cell = perm_inst_cell.clone();
+                    let d_cell = perm_data.clone();
+                    crate::manager::set_permission_hook(Some(Arc::new(move |uuid, node| {
+                        if let Ok(mut d) = d_cell.lock() {
+                            d.active_permission_node = node.to_string();
+                        }
+                        let store_arc = store_cell.lock().ok()?.clone()?;
+                        let instance = *inst_cell.lock().ok()?;
+                        let instance = instance?;
+                        let mut store = store_arc.try_lock().ok()?;
+                        let _ = store.set_fuel(WASM_CALL_FUEL);
+                        if let Ok(func) = instance
+                            .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_check_permission")
+                        {
+                            let uuid_hi = (uuid >> 64) as i64;
+                            let uuid_lo = uuid as i64;
+                            match func.call(&mut *store, (uuid_hi, uuid_lo)) {
+                                Ok(1) => return Some(true),
+                                Ok(0) => return Some(false),
+                                _ => return None,
                             }
-                            let store_arc = store_cell.lock().ok()?.clone()?;
-                            let instance = *inst_cell.lock().ok()?;
-                            let instance = instance?;
-                            let mut store = store_arc.try_lock().ok()?;
-                            let _ = store.set_fuel(WASM_CALL_FUEL);
-                            if let Ok(func) = instance
-                                .get_typed_func::<(i64, i64), i32>(&*store, "quill_on_check_permission")
-                            {
-                                let uuid_hi = (uuid >> 64) as i64;
-                                let uuid_lo = uuid as i64;
-                                match func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                                    Ok(1) => return Some(true),
-                                    Ok(0) => return Some(false),
-                                    _ => return None,
-                                }
-                            }
-                            None
-                        })));
-                    },
-                ),
+                        }
+                        None
+                    })));
+                }),
             )
             .map_err(|e| format!("Failed to link quill_register_permission_hook: {e}"))?;
 
@@ -3033,7 +3445,10 @@ impl WasmPluginInstance {
                 "quill_get_permission_node",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let node = if let Ok(d) = get_perm_data.lock() {
                             d.active_permission_node.clone()
                         } else {
@@ -3041,12 +3456,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = node.as_bytes();
                         let len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok() {
-                                return len as i32;
-                            }
+                            return len as i32;
                         }
                         -1
                     },
@@ -3062,7 +3479,10 @@ impl WasmPluginInstance {
                 "quill_get_chat_message",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let msg = if let Ok(d) = chat_msg_data.lock() {
                             d.active_chat_message.clone()
                         } else {
@@ -3070,12 +3490,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = msg.as_bytes();
                         let len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok() {
-                                return len as i32;
-                            }
+                            return len as i32;
                         }
                         -1
                     },
@@ -3090,19 +3512,24 @@ impl WasmPluginInstance {
                 "quill_get_packet_data",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let bytes = if let Ok(d) = packet_data.lock() {
                             d.active_packet_data.clone()
                         } else {
                             return -1;
                         };
                         let len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok() {
-                                return len as i32;
-                            }
+                            return len as i32;
                         }
                         -1
                     },
@@ -3121,20 +3548,21 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     move |caller: wasmi::Caller<WasmStoreData>, id_ptr: i32, id_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; id_len.max(0) as usize];
-                            if mem.read(&caller, id_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(id) = std::str::from_utf8(&buf) {
-                                    let expansion = WasmPlaceholderExpansion {
-                                        identifier: id.trim().to_ascii_lowercase(),
-                                        store_cell: pl_store_cell.clone(),
-                                        instance_cell: pl_inst_cell.clone(),
-                                        data: pl_data.clone(),
-                                    };
-                                    crate::placeholder::register_expansion(Box::new(expansion));
-                                }
+                            if mem.read(&caller, id_ptr as usize, &mut buf).is_ok()
+                                && let Ok(id) = std::str::from_utf8(&buf)
+                            {
+                                let expansion = WasmPlaceholderExpansion {
+                                    identifier: id.trim().to_ascii_lowercase(),
+                                    store_cell: pl_store_cell.clone(),
+                                    instance_cell: pl_inst_cell.clone(),
+                                    data: pl_data.clone(),
+                                };
+                                crate::placeholder::register_expansion(Box::new(expansion));
                             }
                         }
                     },
@@ -3150,7 +3578,10 @@ impl WasmPluginInstance {
                 "quill_get_placeholder_param",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let param = if let Ok(d) = ph_param_data.lock() {
                             d.active_placeholder_param.clone()
                         } else {
@@ -3158,12 +3589,14 @@ impl WasmPluginInstance {
                         };
                         let bytes = param.as_bytes();
                         let len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..len])
+                                .is_ok()
                         {
-                            if mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok() {
-                                return len as i32;
-                            }
+                            return len as i32;
                         }
                         -1
                     },
@@ -3180,16 +3613,16 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     move |caller: wasmi::Caller<WasmStoreData>, res_ptr: i32, res_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; res_len.max(0) as usize];
-                            if mem.read(&caller, res_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    if let Ok(mut d) = ph_res_data.lock() {
-                                        d.active_placeholder_result = Some(s.to_string());
-                                    }
-                                }
+                            if mem.read(&caller, res_ptr as usize, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                                && let Ok(mut d) = ph_res_data.lock()
+                            {
+                                d.active_placeholder_result = Some(s.to_string());
                             }
                         }
                     },
@@ -3210,29 +3643,35 @@ impl WasmPluginInstance {
                      text_ptr: i32,
                      text_len: i32,
                      out_ptr: i32,
-                     max_out_len: i32| -> i32 {
+                     max_out_len: i32|
+                     -> i32 {
                         let uuid = if uuid_hi == 0 && uuid_lo == 0 {
                             None
                         } else {
                             Some(((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128))
                         };
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; text_len.max(0) as usize];
-                            if mem.read(&caller, text_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(text) = std::str::from_utf8(&buf) {
-                                    let player_ref = uuid.map(|u| {
-                                        let name = crate::manager::find_player_name_by_uuid(u)
-                                            .unwrap_or_else(|| "Unknown".to_string());
-                                        quill_api::types::PlayerRef::new(u, name)
-                                    });
-                                    let res = crate::placeholder::set_placeholders(player_ref.as_ref(), text);
-                                    let bytes = res.as_bytes();
-                                    let len = bytes.len().min(max_out_len.max(0) as usize);
-                                    if mem.write(&mut caller, out_ptr as usize, &bytes[..len]).is_ok() {
-                                        return len as i32;
-                                    }
+                            if mem.read(&caller, text_ptr as usize, &mut buf).is_ok()
+                                && let Ok(text) = std::str::from_utf8(&buf)
+                            {
+                                let player_ref = uuid.map(|u| {
+                                    let name = crate::manager::find_player_name_by_uuid(u)
+                                        .unwrap_or_else(|| "Unknown".to_string());
+                                    quill_api::types::PlayerRef::new(u, name)
+                                });
+                                let res =
+                                    crate::placeholder::set_placeholders(player_ref.as_ref(), text);
+                                let bytes = res.as_bytes();
+                                let len = bytes.len().min(max_out_len.max(0) as usize);
+                                if mem
+                                    .write(&mut caller, out_ptr as usize, &bytes[..len])
+                                    .is_ok()
+                                {
+                                    return len as i32;
                                 }
                             }
                         }
@@ -3250,14 +3689,15 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, fmt_ptr: i32, fmt_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; fmt_len.max(0) as usize];
-                            if mem.read(&caller, fmt_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(fmt) = std::str::from_utf8(&buf) {
-                                    crate::manager::set_chat_format(fmt.trim_end_matches('\0'));
-                                }
+                            if mem.read(&caller, fmt_ptr as usize, &mut buf).is_ok()
+                                && let Ok(fmt) = std::str::from_utf8(&buf)
+                            {
+                                crate::manager::set_chat_format(fmt.trim_end_matches('\0'));
                             }
                         }
                     },
@@ -3273,16 +3713,16 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     move |caller: wasmi::Caller<WasmStoreData>, res_ptr: i32, res_len: i32| {
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                         {
                             let mut buf = vec![0u8; res_len.max(0) as usize];
-                            if mem.read(&caller, res_ptr as usize, &mut buf).is_ok() {
-                                if let Ok(s) = std::str::from_utf8(&buf) {
-                                    if let Ok(mut d) = chat_result_data.lock() {
-                                        d.active_chat_result = Some(s.to_string());
-                                    }
-                                }
+                            if mem.read(&caller, res_ptr as usize, &mut buf).is_ok()
+                                && let Ok(s) = std::str::from_utf8(&buf)
+                                && let Ok(mut d) = chat_result_data.lock()
+                            {
+                                d.active_chat_result = Some(s.to_string());
                             }
                         }
                     },
@@ -3290,7 +3730,11 @@ impl WasmPluginInstance {
             )
             .map_err(|e| format!("Failed to link quill_set_chat_result: {e}"))?;
 
-        fn read_wasm_str(caller: &wasmi::Caller<WasmStoreData>, ptr: i32, len: i32) -> Option<String> {
+        fn read_wasm_str(
+            caller: &wasmi::Caller<WasmStoreData>,
+            ptr: i32,
+            len: i32,
+        ) -> Option<String> {
             let mem = caller
                 .get_export("memory")
                 .and_then(wasmi::Extern::into_memory)?;
@@ -3299,7 +3743,11 @@ impl WasmPluginInstance {
             String::from_utf8(buf).ok()
         }
 
-        fn read_wasm_bytes(caller: &wasmi::Caller<WasmStoreData>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+        fn read_wasm_bytes(
+            caller: &wasmi::Caller<WasmStoreData>,
+            ptr: i32,
+            len: i32,
+        ) -> Option<Vec<u8>> {
             let mem = caller
                 .get_export("memory")
                 .and_then(wasmi::Extern::into_memory)?;
@@ -3335,7 +3783,11 @@ impl WasmPluginInstance {
                 "quill_shared_set_str",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, v_ptr: i32, v_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     k_ptr: i32,
+                     k_len: i32,
+                     v_ptr: i32,
+                     v_len: i32| {
                         if let (Some(k), Some(v)) = (
                             read_wasm_str(&caller, k_ptr, k_len),
                             read_wasm_str(&caller, v_ptr, v_len),
@@ -3501,14 +3953,17 @@ impl WasmPluginInstance {
                 "quill_event_set_str",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, v_ptr: i32, v_len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     k_ptr: i32,
+                     k_len: i32,
+                     v_ptr: i32,
+                     v_len: i32| {
                         if let (Some(k), Some(v)) = (
                             read_wasm_str(&caller, k_ptr, k_len),
                             read_wasm_str(&caller, v_ptr, v_len),
-                        ) {
-                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
-                                ctx.set_str(k, v);
-                            }
+                        ) && let Ok(mut ctx) = crate::manager::active_event_context().lock()
+                        {
+                            ctx.set_str(k, v);
                         }
                     },
                 ),
@@ -3550,10 +4005,10 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: i64| {
-                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
-                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
-                                ctx.set_i64(k, val);
-                            }
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len)
+                            && let Ok(mut ctx) = crate::manager::active_event_context().lock()
+                        {
+                            ctx.set_i64(k, val);
                         }
                     },
                 ),
@@ -3587,10 +4042,10 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: f64| {
-                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
-                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
-                                ctx.set_f64(k, val);
-                            }
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len)
+                            && let Ok(mut ctx) = crate::manager::active_event_context().lock()
+                        {
+                            ctx.set_f64(k, val);
                         }
                     },
                 ),
@@ -3624,10 +4079,10 @@ impl WasmPluginInstance {
                 wasmi::Func::wrap(
                     &mut store,
                     |caller: wasmi::Caller<WasmStoreData>, k_ptr: i32, k_len: i32, val: i32| {
-                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len) {
-                            if let Ok(mut ctx) = crate::manager::active_event_context().lock() {
-                                ctx.set_bool(k, val != 0);
-                            }
+                        if let Some(k) = read_wasm_str(&caller, k_ptr, k_len)
+                            && let Ok(mut ctx) = crate::manager::active_event_context().lock()
+                        {
+                            ctx.set_bool(k, val != 0);
                         }
                     },
                 ),
@@ -3661,7 +4116,11 @@ impl WasmPluginInstance {
                 "quill_set_event_priority",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, ev_ptr: i32, ev_len: i32, prio: i32| -> i32 {
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          ev_ptr: i32,
+                          ev_len: i32,
+                          prio: i32|
+                          -> i32 {
                         let Some(ev) = read_wasm_str(&caller, ev_ptr, ev_len) else {
                             return 0;
                         };
@@ -3765,7 +4224,12 @@ impl WasmPluginInstance {
                 "quill_set_custom_block",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>, x: i32, y: i32, z: i32, ptr: i32, len: i32| {
+                    |caller: wasmi::Caller<WasmStoreData>,
+                     x: i32,
+                     y: i32,
+                     z: i32,
+                     ptr: i32,
+                     len: i32| {
                         if let Some(name) = read_wasm_str(&caller, ptr, len) {
                             crate::virtual_queue::set_custom_block(x, y, z, &name);
                         }
@@ -3865,8 +4329,7 @@ impl WasmPluginInstance {
                      out_ptr: i32|
                      -> i32 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        let Some((x, y, z, yaw, pitch)) =
-                            crate::manager::get_player_position(uuid)
+                        let Some((x, y, z, yaw, pitch)) = crate::manager::get_player_position(uuid)
                         else {
                             return -1;
                         };
@@ -3876,8 +4339,9 @@ impl WasmPluginInstance {
                         bytes.extend_from_slice(&z.to_le_bytes());
                         bytes.extend_from_slice(&yaw.to_le_bytes());
                         bytes.extend_from_slice(&pitch.to_le_bytes());
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                             && mem.write(&mut caller, out_ptr as usize, &bytes).is_ok()
                         {
                             return 1;
@@ -3906,8 +4370,9 @@ impl WasmPluginInstance {
                         let mut bytes = Vec::with_capacity(8);
                         bytes.extend_from_slice(&health.to_le_bytes());
                         bytes.extend_from_slice(&food.to_le_bytes());
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                             && mem.write(&mut caller, out_ptr as usize, &bytes).is_ok()
                         {
                             return 1;
@@ -4019,7 +4484,12 @@ impl WasmPluginInstance {
                 "quill_drop_item",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, x: f64, y: f64, z: f64, item_id: i32, count: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     x: f64,
+                     y: f64,
+                     z: f64,
+                     item_id: i32,
+                     count: i32| {
                         crate::virtual_queue::drop_item(
                             x,
                             y,
@@ -4071,11 +4541,7 @@ impl WasmPluginInstance {
                      keep_inventory: i32,
                      keep_level: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        crate::manager::set_death_keep(
-                            uuid,
-                            keep_inventory != 0,
-                            keep_level != 0,
-                        );
+                        crate::manager::set_death_keep(uuid, keep_inventory != 0, keep_level != 0);
                     },
                 ),
             )
@@ -4092,7 +4558,8 @@ impl WasmPluginInstance {
                      size: i32,
                      title_ptr: i32,
                      title_len: i32| {
-                        let title = read_wasm_str(&caller, title_ptr, title_len).unwrap_or_default();
+                        let title =
+                            read_wasm_str(&caller, title_ptr, title_len).unwrap_or_default();
                         crate::manager::create_custom_inventory(id, size.max(0) as usize, &title);
                     },
                 ),
@@ -4139,11 +4606,7 @@ impl WasmPluginInstance {
                             }
                             stack
                         });
-                        crate::manager::set_custom_inventory_slot(
-                            id,
-                            slot.max(0) as usize,
-                            item,
-                        );
+                        crate::manager::set_custom_inventory_slot(id, slot.max(0) as usize, item);
                     },
                 ),
             )
@@ -4187,7 +4650,10 @@ impl WasmPluginInstance {
                 "quill_get_player_address",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let address = if let Ok(d) = address_data.lock() {
                             d.active_address.clone()
                         } else {
@@ -4206,7 +4672,10 @@ impl WasmPluginInstance {
                 "quill_get_event_name",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let name = if let Ok(d) = event_name_data.lock() {
                             d.active_event_name.clone()
                         } else {
@@ -4225,7 +4694,10 @@ impl WasmPluginInstance {
                 "quill_get_event_payload",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |mut caller: wasmi::Caller<WasmStoreData>, buf_ptr: i32, max_len: i32| -> i32 {
+                    move |mut caller: wasmi::Caller<WasmStoreData>,
+                          buf_ptr: i32,
+                          max_len: i32|
+                          -> i32 {
                         let payload = if let Ok(d) = event_payload_data.lock() {
                             d.active_event_payload.clone()
                         } else {
@@ -4257,8 +4729,9 @@ impl WasmPluginInstance {
                         };
                         let hi = ((uuid >> 64) as i64).to_le_bytes();
                         let lo = (uuid as i64).to_le_bytes();
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
                             && mem.write(&mut caller, hi_ptr as usize, &hi).is_ok()
                             && mem.write(&mut caller, lo_ptr as usize, &lo).is_ok()
                         {
@@ -4383,9 +4856,12 @@ impl WasmPluginInstance {
                             return -1;
                         };
                         let len = bytes.len().min(max_len.max(0) as usize);
-                        if let Some(mem) =
-                            caller.get_export("memory").and_then(wasmi::Extern::into_memory)
-                            && mem.write(&mut caller, buf_ptr as usize, &bytes[..len]).is_ok()
+                        if let Some(mem) = caller
+                            .get_export("memory")
+                            .and_then(wasmi::Extern::into_memory)
+                            && mem
+                                .write(&mut caller, buf_ptr as usize, &bytes[..len])
+                                .is_ok()
                         {
                             return bytes.len() as i32;
                         }
@@ -4517,9 +4993,8 @@ impl WasmPluginInstance {
                         let Some(scope) = read_wasm_str(&caller, scope_ptr, scope_len) else {
                             return -1;
                         };
-                        let text =
-                            serde_json::to_string(&crate::manager::pdc_keys(&scope))
-                                .unwrap_or_else(|_| "[]".to_string());
+                        let text = serde_json::to_string(&crate::manager::pdc_keys(&scope))
+                            .unwrap_or_else(|_| "[]".to_string());
                         write_wasm_str(&mut caller, buf_ptr, max_len, &text)
                     },
                 ),
@@ -4546,7 +5021,10 @@ impl WasmPluginInstance {
                 "quill_economy_set_balance",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: f64| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     amount: f64| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::manager::economy_set_balance(uuid, amount);
                     },
@@ -4560,7 +5038,11 @@ impl WasmPluginInstance {
                 "quill_economy_deposit",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: f64| -> f64 {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     amount: f64|
+                     -> f64 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::manager::economy_deposit(uuid, amount)
                     },
@@ -4574,7 +5056,11 @@ impl WasmPluginInstance {
                 "quill_economy_withdraw",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, uuid_hi: i64, uuid_lo: i64, amount: f64| -> f64 {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     uuid_hi: i64,
+                     uuid_lo: i64,
+                     amount: f64|
+                     -> f64 {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
                         crate::manager::economy_withdraw(uuid, amount).unwrap_or(-1.0)
                     },
@@ -4589,7 +5075,10 @@ impl WasmPluginInstance {
                 "quill_schedule_async_later",
                 wasmi::Func::wrap(
                     &mut store,
-                    move |caller: wasmi::Caller<WasmStoreData>, cb_ptr: i32, cb_len: i32, delay_ms: i64| {
+                    move |caller: wasmi::Caller<WasmStoreData>,
+                          cb_ptr: i32,
+                          cb_len: i32,
+                          delay_ms: i64| {
                         if let Some(callback) = read_wasm_str(&caller, cb_ptr, cb_len) {
                             crate::manager::schedule_async_later(
                                 &async_plugin,
@@ -4673,7 +5162,8 @@ impl WasmPluginInstance {
                                 })
                             })
                             .collect();
-                        let text = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+                        let text =
+                            serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
                         write_wasm_str(&mut caller, buf_ptr, max_len, &text)
                     },
                 ),
@@ -4723,7 +5213,8 @@ impl WasmPluginInstance {
                         let Some(host) = read_wasm_str(&caller, host_ptr, host_len) else {
                             return -1;
                         };
-                        match crate::net::tcp_connect(&host, port as u16, timeout_ms.max(1) as u64) {
+                        match crate::net::tcp_connect(&host, port as u16, timeout_ms.max(1) as u64)
+                        {
                             Ok(id) => id as i64,
                             Err(_) => -1,
                         }
@@ -4738,11 +5229,7 @@ impl WasmPluginInstance {
                 "quill_tcp_send",
                 wasmi::Func::wrap(
                     &mut store,
-                    |caller: wasmi::Caller<WasmStoreData>,
-                     id: i64,
-                     ptr: i32,
-                     len: i32|
-                     -> i32 {
+                    |caller: wasmi::Caller<WasmStoreData>, id: i64, ptr: i32, len: i32| -> i32 {
                         let Some(data) = read_wasm_bytes(&caller, ptr, len) else {
                             return -1;
                         };
@@ -4856,9 +5343,7 @@ impl WasmPluginInstance {
                      z: f64,
                      reach: i32,
                      speed: f64| {
-                        crate::virtual_queue::mob_navigate(
-                            entity_id, x, y, z, reach, speed,
-                        );
+                        crate::virtual_queue::mob_navigate(entity_id, x, y, z, reach, speed);
                     },
                 ),
             )
@@ -4916,7 +5401,9 @@ impl WasmPluginInstance {
                 "quill_mob_attack",
                 wasmi::Func::wrap(
                     &mut store,
-                    |_caller: wasmi::Caller<WasmStoreData>, entity_id: i32, target_entity_id: i32| {
+                    |_caller: wasmi::Caller<WasmStoreData>,
+                     entity_id: i32,
+                     target_entity_id: i32| {
                         crate::virtual_queue::mob_attack(entity_id, target_entity_id);
                     },
                 ),
@@ -4970,9 +5457,8 @@ impl WasmPluginInstance {
                      item_id: i32,
                      count: i32| {
                         let uuid = ((uuid_hi as u128) << 64) | (uuid_lo as u64 as u128);
-                        let item = (item_id > 0).then(|| {
-                            quill_api::item::ItemStack::new(item_id, count.max(1))
-                        });
+                        let item = (item_id > 0)
+                            .then(|| quill_api::item::ItemStack::new(item_id, count.max(1)));
                         crate::virtual_queue::set_player_inventory_slot(uuid, slot, item);
                     },
                 ),
@@ -5010,7 +5496,8 @@ impl WasmPluginInstance {
                                 })
                             })
                             .collect();
-                        let text = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
+                        let text =
+                            serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_string());
                         write_wasm_str(&mut caller, buf_ptr, max_len, &text)
                     },
                 ),
@@ -5053,12 +5540,7 @@ impl WasmPluginInstance {
                                 "ok": false,
                                 "error": "invalid op string"
                             });
-                            return write_wasm_str(
-                                &mut caller,
-                                out_ptr,
-                                out_max,
-                                &err.to_string(),
-                            );
+                            return write_wasm_str(&mut caller, out_ptr, out_max, &err.to_string());
                         };
                         let args_text = if args_len > 0 {
                             read_wasm_str(&caller, args_ptr, args_len).unwrap_or_default()
@@ -5084,9 +5566,10 @@ impl WasmPluginInstance {
                                 }
                             }
                         };
-                        let response = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            crate::manager::api_call(&op, &args)
-                        }));
+                        let response =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                crate::manager::api_call(&op, &args)
+                            }));
                         let payload = match response {
                             Ok(Ok(result)) => serde_json::json!({
                                 "ok": true,
@@ -5119,7 +5602,7 @@ impl WasmPluginInstance {
                           json_len: i32,
                           err_ptr: i32,
                           err_max: i32|
-                     -> i32 {
+                          -> i32 {
                         let Some(text) = read_wasm_str(&caller, json_ptr, json_len) else {
                             let _ = write_wasm_str(
                                 &mut caller,
@@ -5129,14 +5612,10 @@ impl WasmPluginInstance {
                             );
                             return 0;
                         };
-                        match serde_json::from_str::<quill_api::virtual_world::VirtualAction>(
-                            &text,
-                        ) {
+                        match serde_json::from_str::<quill_api::virtual_world::VirtualAction>(&text)
+                        {
                             Ok(action) => {
-                                crate::virtual_queue::push_action_from(
-                                    &action_plugin_name,
-                                    action,
-                                );
+                                crate::virtual_queue::push_action_from(&action_plugin_name, action);
                                 1
                             }
                             Err(e) => {
@@ -5199,13 +5678,12 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), ()>(&*store, "quill_on_enable")
+                && let Err(e) = func.call(&mut *store, ())
             {
-                if let Err(e) = func.call(&mut *store, ()) {
-                    log::error!(
-                        "Error executing quill_on_enable for {}: {e}",
-                        self.manifest.name
-                    );
-                }
+                log::error!(
+                    "Error executing quill_on_enable for {}: {e}",
+                    self.manifest.name
+                );
             }
         }
 
@@ -5242,13 +5720,12 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), ()>(&*store, "quill_on_disable")
+                && let Err(e) = func.call(&mut *store, ())
             {
-                if let Err(e) = func.call(&mut *store, ()) {
-                    log::error!(
-                        "Error executing quill_on_disable for {}: {e}",
-                        self.manifest.name
-                    );
-                }
+                log::error!(
+                    "Error executing quill_on_disable for {}: {e}",
+                    self.manifest.name
+                );
             }
         }
     }
@@ -5268,19 +5745,18 @@ impl Plugin for WasmPluginInstance {
     fn on_block_break(&mut self, event: &mut BlockBreakEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<
-                (i64, i64, i32, i32, i32),
-                i32,
-            >(&*store, "quill_on_block_break") {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(&*store, "quill_on_block_break")
+            {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5304,17 +5780,17 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
-        if let Ok(mut d) = self.data.lock() {
-            if let Some(res) = d.active_chat_result.take() {
-                event.formatted = Some(res);
-            }
+        if let Ok(mut d) = self.data.lock()
+            && let Some(res) = d.active_chat_result.take()
+        {
+            event.formatted = Some(res);
         }
     }
 
@@ -5327,10 +5803,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5354,12 +5830,10 @@ impl Plugin for WasmPluginInstance {
                 let x2 = event.to[0].to_bits() as i64;
                 let y2 = event.to[1].to_bits() as i64;
                 let z2 = event.to[2].to_bits() as i64;
-                if let Ok(res) =
-                    func.call(&mut *store, (uuid_hi, uuid_lo, x1, y1, z1, x2, y2, z2))
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, x1, y1, z1, x2, y2, z2))
+                    && res != 0
                 {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                    event.cancelled = true;
                 }
             }
         }
@@ -5377,10 +5851,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player_uuid >> 64) as i64;
                 let uuid_lo = event.player_uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.packet_id)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.packet_id))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5398,10 +5872,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player_uuid >> 64) as i64;
                 let uuid_lo = event.player_uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.packet_id)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.packet_id))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5417,10 +5891,10 @@ impl Plugin for WasmPluginInstance {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 let data_len = event.data.len() as i32;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, data_len)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, data_len))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5429,10 +5903,13 @@ impl Plugin for WasmPluginInstance {
     fn on_player_interact(&mut self, event: &mut PlayerInteractEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<
-                (i64, i64, i32, i32, i32, i32, i32),
-                i32,
-            >(&*store, "quill_on_player_interact") {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_player_interact",
+                )
+            {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 let action_code = match event.action {
@@ -5444,14 +5921,16 @@ impl Plugin for WasmPluginInstance {
                     quill_api::event::InteractAction::LeftClickEntity => 5,
                     quill_api::event::InteractAction::Physical => 6,
                 };
-                let (bx, by, bz) = event.target_block.map(|b| (b.x, b.y, b.z)).unwrap_or((0, -1, 0));
+                let (bx, by, bz) = event
+                    .target_block
+                    .map(|b| (b.x, b.y, b.z))
+                    .unwrap_or((0, -1, 0));
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, action_code, event.hand, bx, by, bz),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5472,10 +5951,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5496,10 +5974,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5508,27 +5985,18 @@ impl Plugin for WasmPluginInstance {
     fn on_player_shear_entity(&mut self, event: &mut PlayerShearEntityEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self
-                .instance
-                .get_typed_func::<(i64, i64, i32, i32), i32>(
-                    &*store,
-                    "quill_on_player_shear_entity",
-                )
-            {
+            if let Ok(func) = self.instance.get_typed_func::<(i64, i64, i32, i32), i32>(
+                &*store,
+                "quill_on_player_shear_entity",
+            ) {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
                     &mut *store,
-                    (
-                        uuid_hi,
-                        uuid_lo,
-                        event.entity_id,
-                        i32::from(event.off_hand),
-                    ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                    (uuid_hi, uuid_lo, event.entity_id, i32::from(event.off_hand)),
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5548,18 +6016,18 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
-        if let Ok(mut d) = self.data.lock() {
-            if !d.active_replies.is_empty() {
-                event.kick_message = Some(d.active_replies.join("\n"));
-                d.active_replies.clear();
-            }
+        if let Ok(mut d) = self.data.lock()
+            && !d.active_replies.is_empty()
+        {
+            event.kick_message = Some(d.active_replies.join("\n"));
+            d.active_replies.clear();
         }
     }
 
@@ -5594,19 +6062,18 @@ impl Plugin for WasmPluginInstance {
     fn on_block_place(&mut self, event: &mut BlockPlaceEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<
-                (i64, i64, i32, i32, i32),
-                i32,
-            >(&*store, "quill_on_block_place") {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(&*store, "quill_on_block_place")
+            {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5615,19 +6082,22 @@ impl Plugin for WasmPluginInstance {
     fn on_entity_damage(&mut self, event: &mut EntityDamageEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<
-                (i32, i64, i64, i32),
-                i32,
-            >(&*store, "quill_on_entity_damage") {
-                let (uuid_hi, uuid_lo) = event.attacker_player.as_ref().map(|p| ((p.uuid >> 64) as i64, p.uuid as i64)).unwrap_or((0, 0));
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i64, i64, i32), i32>(&*store, "quill_on_entity_damage")
+            {
+                let (uuid_hi, uuid_lo) = event
+                    .attacker_player
+                    .as_ref()
+                    .map(|p| ((p.uuid >> 64) as i64, p.uuid as i64))
+                    .unwrap_or((0, 0));
                 let dmg_bits = event.damage.to_bits() as i32;
                 if let Ok(res) = func.call(
                     &mut *store,
                     (event.target_entity_id, uuid_hi, uuid_lo, dmg_bits),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5636,19 +6106,28 @@ impl Plugin for WasmPluginInstance {
     fn on_inventory_click(&mut self, event: &mut InventoryClickEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<
-                (i64, i64, i32, i32, i32, i32),
-                i32,
-            >(&*store, "quill_on_inventory_click") {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_inventory_click",
+                )
+            {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
                     &mut *store,
-                    (uuid_hi, uuid_lo, event.container_id, event.slot as i32, event.button as i32, event.click_type),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                    (
+                        uuid_hi,
+                        uuid_lo,
+                        event.container_id,
+                        event.slot as i32,
+                        event.button as i32,
+                        event.click_type,
+                    ),
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5685,10 +6164,12 @@ impl Plugin for WasmPluginInstance {
     fn on_player_teleport(&mut self, event: &mut PlayerTeleportEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<
-                (i64, i64, f64, f64, f64, f64, f64, f64),
-                i32,
-            >(&*store, "quill_on_player_teleport")
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, f64, f64, f64, f64, f64, f64), i32>(
+                    &*store,
+                    "quill_on_player_teleport",
+                )
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
@@ -5704,10 +6185,9 @@ impl Plugin for WasmPluginInstance {
                         event.to.y,
                         event.to.z,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5722,10 +6202,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5740,10 +6220,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.remaining)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.remaining))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5758,10 +6238,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5776,10 +6256,11 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.new_game_mode as i32)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) =
+                    func.call(&mut *store, (uuid_hi, uuid_lo, event.new_game_mode as i32))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5794,10 +6275,12 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, i32::from(event.is_sneaking))) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, i32::from(event.is_sneaking)),
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5812,10 +6295,12 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, i32::from(event.is_sprinting))) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(
+                    &mut *store,
+                    (uuid_hi, uuid_lo, i32::from(event.is_sprinting)),
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5824,7 +6309,10 @@ impl Plugin for WasmPluginInstance {
     fn on_server_shutdown(&mut self, _event: &ServerShutdownEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(), ()>(&*store, "quill_on_server_shutdown") {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), ()>(&*store, "quill_on_server_shutdown")
+            {
                 let _ = func.call(&mut *store, ());
             }
         }
@@ -5833,7 +6321,10 @@ impl Plugin for WasmPluginInstance {
     fn on_world_save(&mut self, _event: &WorldSaveEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(), ()>(&*store, "quill_on_world_save") {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(), ()>(&*store, "quill_on_world_save")
+            {
                 let _ = func.call(&mut *store, ());
             }
         }
@@ -5846,7 +6337,10 @@ impl Plugin for WasmPluginInstance {
                 .instance
                 .get_typed_func::<(i32, i32, i32), ()>(&*store, "quill_on_chunk_load")
             {
-                let _ = func.call(&mut *store, (event.chunk_x, event.chunk_z, i32::from(event.is_new_chunk)));
+                let _ = func.call(
+                    &mut *store,
+                    (event.chunk_x, event.chunk_z, i32::from(event.is_new_chunk)),
+                );
             }
         }
     }
@@ -5857,12 +6351,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_chunk_unload")
+                && let Ok(res) = func.call(&mut *store, (event.chunk_x, event.chunk_z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.chunk_x, event.chunk_z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -5873,15 +6365,18 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_entity_spawn")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
-                    (event.entity_id, event.location.x, event.location.y, event.location.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                    (
+                        event.entity_id,
+                        event.location.x,
+                        event.location.y,
+                        event.location.z,
+                    ),
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -5903,9 +6398,11 @@ impl Plugin for WasmPluginInstance {
             let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
-                .get_typed_func::<(i32, f64, f64, f64, f32), i32>(&*store, "quill_on_entity_explode")
-            {
-                if let Ok(res) = func.call(
+                .get_typed_func::<(i32, f64, f64, f64, f32), i32>(
+                    &*store,
+                    "quill_on_entity_explode",
+                )
+                && let Ok(res) = func.call(
                     &mut *store,
                     (
                         event.entity_id,
@@ -5914,11 +6411,10 @@ impl Plugin for WasmPluginInstance {
                         event.location.z,
                         event.radius,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -5929,12 +6425,13 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_projectile_launch")
+                && let Ok(res) = func.call(
+                    &mut *store,
+                    (event.entity_id, event.shooter_entity_id.unwrap_or(-1)),
+                )
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.entity_id, event.shooter_entity_id.unwrap_or(-1))) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -5945,12 +6442,13 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_projectile_hit")
+                && let Ok(res) = func.call(
+                    &mut *store,
+                    (event.entity_id, event.hit_entity_id.unwrap_or(-1)),
+                )
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.entity_id, event.hit_entity_id.unwrap_or(-1))) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -5967,10 +6465,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -5988,10 +6485,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.result.item_id, event.result.count),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6003,8 +6499,7 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32, i32, i32), i32>(&*store, "quill_on_furnace_smelt")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
                     (
                         event.pos.x,
@@ -6013,11 +6508,10 @@ impl Plugin for WasmPluginInstance {
                         event.source.item_id,
                         event.result.item_id,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6049,12 +6543,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_piston_extend")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6065,12 +6557,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_piston_retract")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6084,10 +6574,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.food_level)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.food_level))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6112,23 +6602,20 @@ impl Plugin for WasmPluginInstance {
     fn on_entity_potion_effect(&mut self, event: &mut EntityPotionEffectEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self
-                .instance
-                .get_typed_func::<(i32, i32, i32, i32), i32>(&*store, "quill_on_entity_potion_effect")
+            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, i32, i32), i32>(
+                &*store,
+                "quill_on_entity_potion_effect",
+            ) && let Ok(res) = func.call(
+                &mut *store,
+                (
+                    event.entity_id,
+                    event.effect_id,
+                    event.duration_ticks,
+                    event.amplifier,
+                ),
+            ) && res != 0
             {
-                if let Ok(res) = func.call(
-                    &mut *store,
-                    (
-                        event.entity_id,
-                        event.effect_id,
-                        event.duration_ticks,
-                        event.amplifier,
-                    ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6156,10 +6643,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6171,12 +6658,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<i32, i32>(&*store, "quill_on_weather_change")
+                && let Ok(res) = func.call(&mut *store, i32::from(event.to_weather_state))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, i32::from(event.to_weather_state)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6187,12 +6672,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<i32, i32>(&*store, "quill_on_thunder_change")
+                && let Ok(res) = func.call(&mut *store, i32::from(event.to_thunder_state))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, i32::from(event.to_thunder_state)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6203,12 +6686,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_lightning_strike")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6219,12 +6700,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_burn")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6235,12 +6714,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_ignite")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6251,12 +6728,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_grow")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6264,11 +6739,13 @@ impl Plugin for WasmPluginInstance {
     fn on_block_spread(&mut self, event: &mut BlockSpreadEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, i32, i32, i32, i32), i32>(
-                &*store,
-                "quill_on_block_spread",
-            ) {
-                if let Ok(res) = func.call(
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_block_spread",
+                )
+                && let Ok(res) = func.call(
                     &mut *store,
                     (
                         event.from.x,
@@ -6278,11 +6755,10 @@ impl Plugin for WasmPluginInstance {
                         event.to.y,
                         event.to.z,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6290,10 +6766,13 @@ impl Plugin for WasmPluginInstance {
     fn on_player_harvest_block(&mut self, event: &mut PlayerHarvestBlockEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i64, i64, i32, i32, i32, i32), i32>(
-                &*store,
-                "quill_on_player_harvest_block",
-            ) {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_player_harvest_block",
+                )
+            {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
@@ -6306,10 +6785,9 @@ impl Plugin for WasmPluginInstance {
                         event.pos.z,
                         event.block_state_id,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6318,10 +6796,13 @@ impl Plugin for WasmPluginInstance {
     fn on_entity_change_block(&mut self, event: &mut EntityChangeBlockEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, i64, i64, i32, i32, i32), i32>(
-                &*store,
-                "quill_on_entity_change_block",
-            ) {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i64, i64, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_entity_change_block",
+                )
+            {
                 let (uuid_hi, uuid_lo) = match event.player.as_ref() {
                     Some(player) => ((player.uuid >> 64) as i64, player.uuid as i64),
                     None => (0, 0),
@@ -6336,10 +6817,9 @@ impl Plugin for WasmPluginInstance {
                         event.pos.y,
                         event.pos.z,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6348,15 +6828,13 @@ impl Plugin for WasmPluginInstance {
     fn on_entity_regain_health(&mut self, event: &mut EntityRegainHealthEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, f32), i32>(
-                &*store,
-                "quill_on_entity_regain_health",
-            ) {
-                if let Ok(res) = func.call(&mut *store, (event.entity_id, event.amount)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f32), i32>(&*store, "quill_on_entity_regain_health")
+                && let Ok(res) = func.call(&mut *store, (event.entity_id, event.amount))
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6373,10 +6851,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.pos.x, event.pos.y, event.pos.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6391,10 +6868,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6405,17 +6882,19 @@ impl Plugin for WasmPluginInstance {
             let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
-                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(&*store, "quill_on_player_bed_enter")
+                .get_typed_func::<(i64, i64, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_player_bed_enter",
+                )
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.bed.x, event.bed.y, event.bed.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6426,7 +6905,10 @@ impl Plugin for WasmPluginInstance {
             let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
-                .get_typed_func::<(i64, i64, i32, i32, i32), ()>(&*store, "quill_on_player_bed_leave")
+                .get_typed_func::<(i64, i64, i32, i32, i32), ()>(
+                    &*store,
+                    "quill_on_player_bed_leave",
+                )
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
@@ -6441,19 +6923,18 @@ impl Plugin for WasmPluginInstance {
     fn on_player_interact_entity(&mut self, event: &mut PlayerInteractEntityEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self
-                .instance
-                .get_typed_func::<(i64, i64, i32, i32), i32>(&*store, "quill_on_player_interact_entity")
-            {
+            if let Ok(func) = self.instance.get_typed_func::<(i64, i64, i32, i32), i32>(
+                &*store,
+                "quill_on_player_interact_entity",
+            ) {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.target_entity_id, event.hand),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6468,10 +6949,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6483,15 +6964,18 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_creature_spawn")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
-                    (event.entity_id, event.location.x, event.location.y, event.location.z),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                    (
+                        event.entity_id,
+                        event.location.x,
+                        event.location.y,
+                        event.location.z,
+                    ),
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6501,9 +6985,11 @@ impl Plugin for WasmPluginInstance {
             let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
-                .get_typed_func::<(i32, i32, i32, f64, f64, f64), i32>(&*store, "quill_on_item_spawn")
-            {
-                if let Ok(res) = func.call(
+                .get_typed_func::<(i32, i32, i32, f64, f64, f64), i32>(
+                    &*store,
+                    "quill_on_item_spawn",
+                )
+                && let Ok(res) = func.call(
                     &mut *store,
                     (
                         event.entity_id,
@@ -6513,11 +6999,10 @@ impl Plugin for WasmPluginInstance {
                         event.location.y,
                         event.location.z,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6528,15 +7013,13 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_entity_target")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
                     (event.entity_id, event.target_entity_id.unwrap_or(-1)),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6547,15 +7030,13 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, f32), i32>(&*store, "quill_on_entity_shoot_bow")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
                     (event.entity_id, event.projectile_entity_id, event.force),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6566,15 +7047,13 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_vehicle_enter")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
                     (event.vehicle_entity_id, event.entered_entity_id),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6585,15 +7064,13 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_vehicle_exit")
-            {
-                if let Ok(res) = func.call(
+                && let Ok(res) = func.call(
                     &mut *store,
                     (event.vehicle_entity_id, event.exited_entity_id),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6625,10 +7102,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.item.item_id, event.exp_level_cost),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6643,10 +7119,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6658,12 +7134,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), i32>(&*store, "quill_on_portal_create")
+                && let Ok(res) = func.call(&mut *store, ())
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, ()) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6674,12 +7148,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), i32>(&*store, "quill_on_broadcast_message")
+                && let Ok(res) = func.call(&mut *store, ())
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, ()) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6690,15 +7162,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32), i32>(&*store, "quill_on_server_list_ping")
+                && let Ok(res) = func.call(&mut *store, (event.online_players, event.max_players))
+                && res >= 0
             {
-                if let Ok(res) = func.call(
-                    &mut *store,
-                    (event.online_players as i32, event.max_players as i32),
-                ) {
-                    if res >= 0 {
-                        event.max_players = res;
-                    }
-                }
+                event.max_players = res;
             }
         }
     }
@@ -6709,12 +7176,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), i32>(&*store, "quill_on_world_unload")
+                && let Ok(res) = func.call(&mut *store, ())
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, ()) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6749,12 +7214,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, i32, i32), i32>(&*store, "quill_on_block_explode")
+                && let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z))
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, (event.pos.x, event.pos.y, event.pos.z)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6764,9 +7227,11 @@ impl Plugin for WasmPluginInstance {
             let _ = store.set_fuel(WASM_CALL_FUEL);
             if let Ok(func) = self
                 .instance
-                .get_typed_func::<(i32, i32, i32, i32, i32, i32), i32>(&*store, "quill_on_block_from_to")
-            {
-                if let Ok(res) = func.call(
+                .get_typed_func::<(i32, i32, i32, i32, i32, i32), i32>(
+                    &*store,
+                    "quill_on_block_from_to",
+                )
+                && let Ok(res) = func.call(
                     &mut *store,
                     (
                         event.from.x,
@@ -6776,11 +7241,10 @@ impl Plugin for WasmPluginInstance {
                         event.to.y,
                         event.to.z,
                     ),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6788,18 +7252,20 @@ impl Plugin for WasmPluginInstance {
     fn on_entity_damage_by_entity(&mut self, event: &mut EntityDamageByEntityEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, f32), i32>(
-                &*store,
-                "quill_on_entity_damage_by_entity",
-            ) {
-                if let Ok(res) = func.call(
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, f32), i32>(&*store, "quill_on_entity_damage_by_entity")
+                && let Ok(res) = func.call(
                     &mut *store,
-                    (event.target_entity_id, event.damager_entity_id, event.damage),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                    (
+                        event.target_entity_id,
+                        event.damager_entity_id,
+                        event.damage,
+                    ),
+                )
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6807,17 +7273,13 @@ impl Plugin for WasmPluginInstance {
     fn on_entity_damage_by_block(&mut self, event: &mut EntityDamageByBlockEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, f32), i32>(
-                &*store,
-                "quill_on_entity_damage_by_block",
-            ) {
-                if let Ok(res) =
-                    func.call(&mut *store, (event.target_entity_id, event.damage))
-                {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f32), i32>(&*store, "quill_on_entity_damage_by_block")
+                && let Ok(res) = func.call(&mut *store, (event.target_entity_id, event.damage))
+                && res != 0
+            {
+                event.cancelled = true;
             }
         }
     }
@@ -6845,10 +7307,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.container_id))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6866,10 +7328,9 @@ impl Plugin for WasmPluginInstance {
                 if let Ok(res) = func.call(
                     &mut *store,
                     (uuid_hi, uuid_lo, event.previous_slot, event.new_slot),
-                ) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                ) && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6884,10 +7345,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo)) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo))
+                    && res != 0
+                {
+                    event.cancelled = true;
                 }
             }
         }
@@ -6902,12 +7363,10 @@ impl Plugin for WasmPluginInstance {
             {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
-                if let Ok(res) =
-                    func.call(&mut *store, (uuid_hi, uuid_lo, event.is_flying as i32))
+                if let Ok(res) = func.call(&mut *store, (uuid_hi, uuid_lo, event.is_flying as i32))
+                    && res != 0
                 {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
+                    event.cancelled = true;
                 }
             }
         }
@@ -6933,12 +7392,10 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(), i32>(&*store, "quill_on_server_command")
+                && let Ok(res) = func.call(&mut *store, ())
+                && res != 0
             {
-                if let Ok(res) = func.call(&mut *store, ()) {
-                    if res != 0 {
-                        event.cancelled = true;
-                    }
-                }
+                event.cancelled = true;
             }
         }
     }
@@ -6983,19 +7440,16 @@ impl Plugin for WasmPluginInstance {
             if let Ok(func) = self
                 .instance
                 .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_mob_ai_tick")
+                && let Ok(res) = func.call(&mut *store, (entity_id, x, y, z))
+                && res != 0
+                && let Ok(ctx) = crate::manager::active_event_context().lock()
+                && let (Some(tx), Some(ty), Some(tz)) = (
+                    ctx.get_f64("ai_target_x"),
+                    ctx.get_f64("ai_target_y"),
+                    ctx.get_f64("ai_target_z"),
+                )
             {
-                if let Ok(res) = func.call(&mut *store, (entity_id, x, y, z))
-                    && res != 0
-                    && let Ok(ctx) = crate::manager::active_event_context().lock()
-                {
-                    if let (Some(tx), Some(ty), Some(tz)) = (
-                        ctx.get_f64("ai_target_x"),
-                        ctx.get_f64("ai_target_y"),
-                        ctx.get_f64("ai_target_z"),
-                    ) {
-                        return Some([tx, ty, tz]);
-                    }
-                }
+                return Some([tx, ty, tz]);
             }
         }
         None
@@ -7004,28 +7458,25 @@ impl Plugin for WasmPluginInstance {
     fn on_custom_block_tick(&mut self, _name: &str, _world: &str, pos: [i32; 3]) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, i32, i32), ()>(
-                &*store,
-                "quill_on_custom_block_tick",
-            ) {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, i32, i32), ()>(&*store, "quill_on_custom_block_tick")
+            {
                 let _ = func.call(&mut *store, (pos[0], pos[1], pos[2]));
             }
         }
     }
 
-    fn on_custom_entity_tick(
-        &mut self,
-        entity_id: i32,
-        _name: &str,
-        pos: [f64; 3],
-        health: f32,
-    ) {
+    fn on_custom_entity_tick(&mut self, entity_id: i32, _name: &str, pos: [f64; 3], health: f32) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, f64, f64, f64, f32), ()>(
-                &*store,
-                "quill_on_custom_entity_tick",
-            ) {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64, f32), ()>(
+                    &*store,
+                    "quill_on_custom_entity_tick",
+                )
+            {
                 let _ = func.call(&mut *store, (entity_id, pos[0], pos[1], pos[2], health));
             }
         }
@@ -7076,10 +7527,10 @@ impl Plugin for WasmPluginInstance {
     fn on_player_level_change(&mut self, event: &PlayerLevelChangeEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i64, i64, i32, i32), ()>(
-                &*store,
-                "quill_on_player_level_change",
-            ) {
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i64, i64, i32, i32), ()>(&*store, "quill_on_player_level_change")
+            {
                 let uuid_hi = (event.player.uuid >> 64) as i64;
                 let uuid_lo = event.player.uuid as i64;
                 let _ = func.call(
@@ -7093,18 +7544,19 @@ impl Plugin for WasmPluginInstance {
     fn on_item_despawn(&mut self, event: &mut ItemDespawnEvent) {
         if let Ok(mut store) = self.store.lock() {
             let _ = store.set_fuel(WASM_CALL_FUEL);
-            if let Ok(func) = self.instance.get_typed_func::<(i32, f64, f64, f64), i32>(
-                &*store,
-                "quill_on_item_despawn",
-            ) && let Ok(res) = func.call(
-                &mut *store,
-                (
-                    event.entity_id,
-                    event.location.x,
-                    event.location.y,
-                    event.location.z,
-                ),
-            ) && res != 0
+            if let Ok(func) = self
+                .instance
+                .get_typed_func::<(i32, f64, f64, f64), i32>(&*store, "quill_on_item_despawn")
+                && let Ok(res) = func.call(
+                    &mut *store,
+                    (
+                        event.entity_id,
+                        event.location.x,
+                        event.location.y,
+                        event.location.z,
+                    ),
+                )
+                && res != 0
             {
                 event.cancelled = true;
             }
@@ -7424,8 +7876,8 @@ mod tests {
             command_args: Default::default(),
         };
 
-        let mut instance = WasmPluginInstance::load(manifest, &wasm_bytes)
-            .expect("instantiate wasm feed module");
+        let mut instance =
+            WasmPluginInstance::load(manifest, &wasm_bytes).expect("instantiate wasm feed module");
 
         instance.on_enable();
 
@@ -7704,7 +8156,10 @@ mod tests {
         assert_eq!(expanded, "Rank: Admin");
 
         // 3. Verify chat format set
-        assert_eq!(crate::manager::get_chat_format(), "<red>[A]</red> {message}");
+        assert_eq!(
+            crate::manager::get_chat_format(),
+            "<red>[A]</red> {message}"
+        );
 
         // Cleanup permission hook
         crate::manager::set_permission_hook(None);

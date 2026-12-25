@@ -25,7 +25,10 @@ pub fn scan_plugins_dir(dir: &Path) -> Vec<DiscoveredPlugin> {
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() && path.extension().is_some_and(|ext| ext == "wasm") {
-            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("unknown");
+            let stem = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown");
             let toml_path = path.with_extension("toml");
 
             let manifest = if toml_path.exists() {
@@ -123,7 +126,10 @@ where
             return;
         }
 
-        let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("plugin");
+        let stem = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("plugin");
         let toml_path = path.with_extension("toml");
 
         let manifest = if toml_path.exists() {
@@ -188,7 +194,9 @@ mod tests {
             tx.send(res).unwrap();
         });
 
-        let res = rx.recv_timeout(Duration::from_secs(3)).expect("async load timeout");
+        let res = rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("async load timeout");
         assert!(res.is_ok(), "Async load failed: {:?}", res);
     }
 }

@@ -45,9 +45,7 @@ where
     F: FnOnce(Result<(u16, String), String>) + Send + 'static,
 {
     std::thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(HTTP_TIMEOUT)
-            .build();
+        let agent = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build();
 
         match agent
             .post(&url)
@@ -73,15 +71,9 @@ where
     F: FnOnce(Result<(u16, String), String>) + Send + 'static,
 {
     std::thread::spawn(move || {
-        let agent = ureq::AgentBuilder::new()
-            .timeout(HTTP_TIMEOUT)
-            .build();
+        let agent = ureq::AgentBuilder::new().timeout(HTTP_TIMEOUT).build();
 
-        match agent
-            .get(&url)
-            .set("User-Agent", "Quill-Server/1.0")
-            .call()
-        {
+        match agent.get(&url).set("User-Agent", "Quill-Server/1.0").call() {
             Ok(response) => {
                 let status = response.status();
                 let text = response.into_string().unwrap_or_default();
@@ -101,10 +93,13 @@ pub fn send_discord_webhook(webhook_url: &str, content: &str, username: Option<&
         "content": content,
     });
 
-    if let Some(user) = username {
-        if let Some(obj) = payload.as_object_mut() {
-            obj.insert("username".to_string(), serde_json::Value::String(user.to_string()));
-        }
+    if let Some(user) = username
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert(
+            "username".to_string(),
+            serde_json::Value::String(user.to_string()),
+        );
     }
 
     let body = payload.to_string();

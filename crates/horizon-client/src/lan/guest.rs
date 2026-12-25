@@ -656,7 +656,7 @@ impl Guest {
     }
     pub fn send(&self, packet: &play::Clientbound) {
         let mut body = packet.encode();
-        if quill_runtime::filter_outbound_packet(self.uuid, packet.id() as i32, &mut body) {
+        if quill_runtime::filter_outbound_packet(self.uuid, packet.id(), &mut body) {
             return;
         }
         if self.fake && !super::conn::fake_wants_id(packet.id()) {

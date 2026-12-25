@@ -64,11 +64,11 @@ impl PlaceholderManager {
                 if closed && !token.is_empty() {
                     if let Some((id, params)) = token.split_once('_') {
                         let id_lower = id.to_ascii_lowercase();
-                        if let Some(exp) = self.expansions.get(&id_lower) {
-                            if let Some(replacement) = exp.on_placeholder_request(player, params) {
-                                result.push_str(&replacement);
-                                continue;
-                            }
+                        if let Some(exp) = self.expansions.get(&id_lower)
+                            && let Some(replacement) = exp.on_placeholder_request(player, params)
+                        {
+                            result.push_str(&replacement);
+                            continue;
                         }
                     }
                     // If not resolved, keep original placeholder
@@ -179,10 +179,18 @@ impl PlaceholderExpansion for LuckPermsPlaceholderExpansion {
             _ => {
                 if let Some(node) = p_lower.strip_prefix("has_permission_") {
                     let has = crate::manager::has_permission(p.uuid, node);
-                    Some(if has { "yes".to_string() } else { "no".to_string() })
+                    Some(if has {
+                        "yes".to_string()
+                    } else {
+                        "no".to_string()
+                    })
                 } else if let Some(node) = p_lower.strip_prefix("check_permission_") {
                     let has = crate::manager::has_permission(p.uuid, node);
-                    Some(if has { "true".to_string() } else { "false".to_string() })
+                    Some(if has {
+                        "true".to_string()
+                    } else {
+                        "false".to_string()
+                    })
                 } else {
                     None
                 }

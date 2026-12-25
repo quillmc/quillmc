@@ -164,7 +164,8 @@ struct Setup {
     started: Instant,
 }
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
-static SERVER_PROPERTIES_DIRTY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SERVER_PROPERTIES_DIRTY: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn start_properties_watcher() {
     let _ = std::thread::Builder::new()
@@ -174,16 +175,16 @@ fn start_properties_watcher() {
             let mut last_mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(1000));
-                if let Ok(meta) = std::fs::metadata(path) {
-                    if let Ok(mtime) = meta.modified() {
-                        let changed = match last_mtime {
-                            Some(prev) => mtime > prev,
-                            None => false,
-                        };
-                        if changed {
-                            last_mtime = Some(mtime);
-                            SERVER_PROPERTIES_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
-                        }
+                if let Ok(meta) = std::fs::metadata(path)
+                    && let Ok(mtime) = meta.modified()
+                {
+                    let changed = match last_mtime {
+                        Some(prev) => mtime > prev,
+                        None => false,
+                    };
+                    if changed {
+                        last_mtime = Some(mtime);
+                        SERVER_PROPERTIES_DIRTY.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                 }
             }
@@ -1615,10 +1616,7 @@ impl Game<'_> {
                         .zip(tick_cpu)
                         .map(|(end, start)| (end - start).as_secs_f32() * 1000.0)
                 });
-                horizon_client::parallel::after_tick(
-                    tick_elapsed.as_secs_f32() * 1000.0,
-                    cpu_ms,
-                );
+                horizon_client::parallel::after_tick(tick_elapsed.as_secs_f32() * 1000.0, cpu_ms);
             }
             state.perf.tick(
                 state.perf_epoch.elapsed().as_secs_f64(),
@@ -2434,8 +2432,12 @@ impl Game<'_> {
 
     fn reload_server_properties(&mut self, state: &mut ServerState) {
         let settings = PathBuf::from("server.properties");
-        let Ok(props) = ServerProperties::from_file(&settings, &mut SystemEntropy::default()) else {
-            log("WARN", "[Quill] Failed to reload server.properties: syntax error or file unreadable");
+        let Ok(props) = ServerProperties::from_file(&settings, &mut SystemEntropy::default())
+        else {
+            log(
+                "WARN",
+                "[Quill] Failed to reload server.properties: syntax error or file unreadable",
+            );
             return;
         };
 
@@ -2443,9 +2445,15 @@ impl Game<'_> {
 
         if let Some(host) = self.lan.as_mut() {
             host.hub.lan.shared.set_motd(props.motd.clone());
-            host.hub.lan.shared.set_max_players(props.max_players.max(0) as usize);
+            host.hub
+                .lan
+                .shared
+                .set_max_players(props.max_players.max(0) as usize);
             host.hub.lan.shared.set_bungeecord(props.bungeecord);
-            host.hub.lan.shared.set_hide_online_players(props.hide_online_players);
+            host.hub
+                .lan
+                .shared
+                .set_hide_online_players(props.hide_online_players);
             host.hub.lan.shared.set_enable_status(props.enable_status);
 
             host.hub.config.max_players = props.max_players.max(0) as usize;
@@ -2485,7 +2493,10 @@ impl Game<'_> {
             self.level.set_difficulty(self.ui.difficulty);
         }
 
-        log("INFO", "[Quill] server.properties reloaded successfully (motd, max-players, whitelist, view/sim-distance, bungeecord, etc.)");
+        log(
+            "INFO",
+            "[Quill] server.properties reloaded successfully (motd, max-players, whitelist, view/sim-distance, bungeecord, etc.)",
+        );
     }
 
     /// DedicatedServerSettings.update: change one key and store the file.

@@ -97,7 +97,12 @@ pub fn balance_groups(mut regions: Vec<Region>, max_lanes: usize) -> Vec<RegionG
         return Vec::new();
     }
     let lane_count = regions.len().min(max_lanes);
-    regions.sort_by(|a, b| b.chunks.len().cmp(&a.chunks.len()).then_with(|| a.id.cmp(&b.id)));
+    regions.sort_by(|a, b| {
+        b.chunks
+            .len()
+            .cmp(&a.chunks.len())
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let mut groups: Vec<RegionGroup> = (0..lane_count)
         .map(|_| RegionGroup {
@@ -125,14 +130,7 @@ mod tests {
 
     #[test]
     fn separates_distant_clusters_and_merges_within_buffer() {
-        let chunks = vec![
-            (0, 0),
-            (1, 0),
-            (2, 1),
-            (10, 10),
-            (12, 10),
-            (20, 20),
-        ];
+        let chunks = vec![(0, 0), (1, 0), (2, 1), (10, 10), (12, 10), (20, 20)];
         let regions = plan_regions(&chunks, 2);
         assert_eq!(regions.len(), 3);
         assert_eq!(regions[0].chunks, vec![(0, 0), (1, 0), (2, 1)]);

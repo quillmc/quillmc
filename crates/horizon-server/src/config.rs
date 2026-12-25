@@ -347,20 +347,11 @@ pub struct Engine {
     pub parallel_tick: ParallelTick,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Panel {
     pub bind: String,
     pub allow_public: bool,
-}
-
-impl Default for Panel {
-    fn default() -> Self {
-        Self {
-            bind: String::new(),
-            allow_public: false,
-        }
-    }
 }
 
 impl Panel {

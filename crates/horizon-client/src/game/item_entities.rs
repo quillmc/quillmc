@@ -271,7 +271,9 @@ impl Game<'_> {
                     item.stack.count as i32,
                     0,
                 );
-                if quill_refused || self.native_pickup_refused(&item.stack, item.thrower, item.position) {
+                if quill_refused
+                    || self.native_pickup_refused(&item.stack, item.thrower, item.position)
+                {
                     item.pickup_delay = 10;
                     kept.push(item);
                     continue;

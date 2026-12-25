@@ -4,8 +4,8 @@ use quill_api::permission::{PermissionManager, PermissionProvider};
 use quill_api::plugin::Plugin;
 use quill_api::types::*;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 pub static PERMISSIONS_FILE: &str = "permissions.json";
 
@@ -49,12 +49,18 @@ fn now_ms() -> u64 {
 }
 
 pub fn begin_plugin_call() {
-    PLUGIN_CALL_DEADLINE_MS.store(now_ms().saturating_add(PLUGIN_CALL_TIMEOUT_MS), Ordering::Relaxed);
+    PLUGIN_CALL_DEADLINE_MS.store(
+        now_ms().saturating_add(PLUGIN_CALL_TIMEOUT_MS),
+        Ordering::Relaxed,
+    );
     crate::virtual_queue::push_current_plugin("");
 }
 
 pub fn begin_plugin_call_for(name: &str) {
-    PLUGIN_CALL_DEADLINE_MS.store(now_ms().saturating_add(PLUGIN_CALL_TIMEOUT_MS), Ordering::Relaxed);
+    PLUGIN_CALL_DEADLINE_MS.store(
+        now_ms().saturating_add(PLUGIN_CALL_TIMEOUT_MS),
+        Ordering::Relaxed,
+    );
     crate::virtual_queue::push_current_plugin(name);
 }
 
@@ -83,10 +89,10 @@ pub fn shared_set_str(key: impl Into<String>, value: impl Into<String>) {
 }
 
 pub fn shared_get_str(key: &str) -> Option<String> {
-    if let Ok(store) = shared_store().read() {
-        if let Some(SharedValue::Str(s)) = store.get(key) {
-            return Some(s.clone());
-        }
+    if let Ok(store) = shared_store().read()
+        && let Some(SharedValue::Str(s)) = store.get(key)
+    {
+        return Some(s.clone());
     }
     None
 }
@@ -98,10 +104,10 @@ pub fn shared_set_i64(key: impl Into<String>, value: i64) {
 }
 
 pub fn shared_get_i64(key: &str) -> Option<i64> {
-    if let Ok(store) = shared_store().read() {
-        if let Some(SharedValue::Int(v)) = store.get(key) {
-            return Some(*v);
-        }
+    if let Ok(store) = shared_store().read()
+        && let Some(SharedValue::Int(v)) = store.get(key)
+    {
+        return Some(*v);
     }
     None
 }
@@ -113,10 +119,10 @@ pub fn shared_set_f64(key: impl Into<String>, value: f64) {
 }
 
 pub fn shared_get_f64(key: &str) -> Option<f64> {
-    if let Ok(store) = shared_store().read() {
-        if let Some(SharedValue::Float(v)) = store.get(key) {
-            return Some(*v);
-        }
+    if let Ok(store) = shared_store().read()
+        && let Some(SharedValue::Float(v)) = store.get(key)
+    {
+        return Some(*v);
     }
     None
 }
@@ -128,10 +134,10 @@ pub fn shared_set_bool(key: impl Into<String>, value: bool) {
 }
 
 pub fn shared_get_bool(key: &str) -> Option<bool> {
-    if let Ok(store) = shared_store().read() {
-        if let Some(SharedValue::Bool(v)) = store.get(key) {
-            return Some(*v);
-        }
+    if let Ok(store) = shared_store().read()
+        && let Some(SharedValue::Bool(v)) = store.get(key)
+    {
+        return Some(*v);
     }
     None
 }
@@ -155,12 +161,11 @@ pub fn set_plugin_event_priority(plugin: &str, event: &str, priority: EventPrior
 }
 
 pub fn get_plugin_event_priority(plugin: &str, event: &str) -> EventPriority {
-    if let Some(lock) = PLUGIN_PRIORITIES.get() {
-        if let Ok(map) = lock.read() {
-            if let Some(&p) = map.get(&(plugin.to_ascii_lowercase(), event.to_string())) {
-                return p;
-            }
-        }
+    if let Some(lock) = PLUGIN_PRIORITIES.get()
+        && let Ok(map) = lock.read()
+        && let Some(&p) = map.get(&(plugin.to_ascii_lowercase(), event.to_string()))
+    {
+        return p;
     }
     EventPriority::Normal
 }
@@ -171,10 +176,10 @@ pub fn register_player_entity_id(uuid: u128, entity_id: i32) {
 }
 
 pub fn get_player_entity_id(uuid: u128) -> Option<i32> {
-    if let Some(lock) = PLAYER_ENTITY_IDS.get() {
-        if let Ok(map) = lock.read() {
-            return map.get(&uuid).copied();
-        }
+    if let Some(lock) = PLAYER_ENTITY_IDS.get()
+        && let Ok(map) = lock.read()
+    {
+        return map.get(&uuid).copied();
     }
     None
 }
@@ -185,10 +190,10 @@ pub fn set_player_sneaking(uuid: u128, sneaking: bool) {
 }
 
 pub fn is_player_sneaking(uuid: u128) -> bool {
-    if let Some(lock) = PLAYER_SNEAKING.get() {
-        if let Ok(map) = lock.read() {
-            return map.get(&uuid).copied().unwrap_or(false);
-        }
+    if let Some(lock) = PLAYER_SNEAKING.get()
+        && let Ok(map) = lock.read()
+    {
+        return map.get(&uuid).copied().unwrap_or(false);
     }
     false
 }
@@ -222,12 +227,12 @@ pub fn check_ops_json(uuid: u128) -> bool {
         for item in arr {
             if let Some(uuid_str) = item.get("uuid").and_then(|v| v.as_str()) {
                 let clean = uuid_str.replace('-', "");
-                if let Ok(entry_uuid) = u128::from_str_radix(&clean, 16) {
-                    if entry_uuid == uuid {
-                        let level = item.get("level").and_then(|v| v.as_u64()).unwrap_or(0);
-                        if level >= 1 {
-                            return true;
-                        }
+                if let Ok(entry_uuid) = u128::from_str_radix(&clean, 16)
+                    && entry_uuid == uuid
+                {
+                    let level = item.get("level").and_then(|v| v.as_u64()).unwrap_or(0);
+                    if level >= 1 {
+                        return true;
                     }
                 }
             }
@@ -258,16 +263,16 @@ pub fn check_ops_json_by_name(name: &str) -> Option<(u128, String)> {
             continue;
         };
         for item in arr {
-            if let Some(entry_name) = item.get("name").and_then(|v| v.as_str()) {
-                if entry_name.eq_ignore_ascii_case(name) {
-                    let level = item.get("level").and_then(|v| v.as_u64()).unwrap_or(0);
-                    if level >= 1 {
-                        if let Some(uuid_str) = item.get("uuid").and_then(|v| v.as_str()) {
-                            let clean = uuid_str.replace('-', "");
-                            if let Ok(entry_uuid) = u128::from_str_radix(&clean, 16) {
-                                return Some((entry_uuid, entry_name.to_string()));
-                            }
-                        }
+            if let Some(entry_name) = item.get("name").and_then(|v| v.as_str())
+                && entry_name.eq_ignore_ascii_case(name)
+            {
+                let level = item.get("level").and_then(|v| v.as_u64()).unwrap_or(0);
+                if level >= 1
+                    && let Some(uuid_str) = item.get("uuid").and_then(|v| v.as_str())
+                {
+                    let clean = uuid_str.replace('-', "");
+                    if let Ok(entry_uuid) = u128::from_str_radix(&clean, 16) {
+                        return Some((entry_uuid, entry_name.to_string()));
                     }
                 }
             }
@@ -277,12 +282,12 @@ pub fn check_ops_json_by_name(name: &str) -> Option<(u128, String)> {
 }
 
 pub fn find_player_by_name(name: &str) -> Option<(u128, String)> {
-    if let Some(lock) = ONLINE_PLAYERS.get() {
-        if let Ok(players) = lock.read() {
-            for (uuid, pname) in players.iter() {
-                if pname.eq_ignore_ascii_case(name) {
-                    return Some((*uuid, pname.clone()));
-                }
+    if let Some(lock) = ONLINE_PLAYERS.get()
+        && let Ok(players) = lock.read()
+    {
+        for (uuid, pname) in players.iter() {
+            if pname.eq_ignore_ascii_case(name) {
+                return Some((*uuid, pname.clone()));
             }
         }
     }
@@ -296,12 +301,11 @@ pub fn find_player_by_name(name: &str) -> Option<(u128, String)> {
 }
 
 pub fn find_player_name_by_uuid(uuid: u128) -> Option<String> {
-    if let Some(lock) = ONLINE_PLAYERS.get() {
-        if let Ok(players) = lock.read() {
-            if let Some(name) = players.get(&uuid) {
-                return Some(name.clone());
-            }
-        }
+    if let Some(lock) = ONLINE_PLAYERS.get()
+        && let Ok(players) = lock.read()
+        && let Some(name) = players.get(&uuid)
+    {
+        return Some(name.clone());
     }
     if let Some(user) = permission_manager().read().unwrap().get_user(uuid) {
         return Some(user.username);
@@ -311,11 +315,11 @@ pub fn find_player_name_by_uuid(uuid: u128) -> Option<String> {
 
 pub fn get_online_player_names() -> Vec<String> {
     let mut names = Vec::new();
-    if let Some(lock) = ONLINE_PLAYERS.get() {
-        if let Ok(players) = lock.read() {
-            for name in players.values() {
-                names.push(name.clone());
-            }
+    if let Some(lock) = ONLINE_PLAYERS.get()
+        && let Ok(players) = lock.read()
+    {
+        for name in players.values() {
+            names.push(name.clone());
         }
     }
     names.sort();
@@ -324,11 +328,11 @@ pub fn get_online_player_names() -> Vec<String> {
 
 pub fn get_all_player_names() -> Vec<String> {
     let mut names = HashSet::new();
-    if let Some(lock) = ONLINE_PLAYERS.get() {
-        if let Ok(players) = lock.read() {
-            for name in players.values() {
-                names.insert(name.clone());
-            }
+    if let Some(lock) = ONLINE_PLAYERS.get()
+        && let Ok(players) = lock.read()
+    {
+        for name in players.values() {
+            names.insert(name.clone());
         }
     }
     for user in permission_manager().read().unwrap().get_all_users() {
@@ -342,16 +346,14 @@ pub fn get_all_player_names() -> Vec<String> {
             .unwrap_or_else(|| std::path::PathBuf::from("ops.json")),
     ];
     for path in &candidates {
-        if path.exists() {
-            if let Ok(content) = std::fs::read_to_string(path) {
-                if let Ok(json) = serde_json::from_str::<serde_json::Value>(&content) {
-                    if let Some(arr) = json.as_array() {
-                        for item in arr {
-                            if let Some(n) = item.get("name").and_then(|v| v.as_str()) {
-                                names.insert(n.to_string());
-                            }
-                        }
-                    }
+        if path.exists()
+            && let Ok(content) = std::fs::read_to_string(path)
+            && let Ok(json) = serde_json::from_str::<serde_json::Value>(&content)
+            && let Some(arr) = json.as_array()
+        {
+            for item in arr {
+                if let Some(n) = item.get("name").and_then(|v| v.as_str()) {
+                    names.insert(n.to_string());
                 }
             }
         }
@@ -398,17 +400,25 @@ pub fn get_known_permissions() -> Vec<String> {
 }
 
 pub fn get_player_permissions(uuid: u128) -> Vec<String> {
-    permission_manager().read().unwrap().get_user_permissions(uuid)
+    permission_manager()
+        .read()
+        .unwrap()
+        .get_user_permissions(uuid)
 }
 
 pub fn get_group_permissions(grp: &str) -> Vec<String> {
-    permission_manager().read().unwrap().get_group_permissions(grp)
+    permission_manager()
+        .read()
+        .unwrap()
+        .get_group_permissions(grp)
 }
 
 static CHAT_FORMAT: OnceLock<RwLock<String>> = OnceLock::new();
 
 pub fn get_chat_format() -> String {
-    let lock = CHAT_FORMAT.get_or_init(|| RwLock::new("{prefix}{name}{suffix} <dark_gray>» <white>{message}".to_string()));
+    let lock = CHAT_FORMAT.get_or_init(|| {
+        RwLock::new("{prefix}{name}{suffix} <dark_gray>» <white>{message}".to_string())
+    });
     lock.read().unwrap().clone()
 }
 
@@ -421,14 +431,12 @@ pub fn has_permission(player_uuid: u128, node: &str) -> bool {
     if player_uuid == 0 {
         return true;
     }
-    if let Some(lock) = GLOBAL_PERMISSION_HOOK.get() {
-        if let Ok(guard) = lock.read() {
-            if let Some(hook) = guard.as_ref() {
-                if let Some(res) = hook(player_uuid, node) {
-                    return res;
-                }
-            }
-        }
+    if let Some(lock) = GLOBAL_PERMISSION_HOOK.get()
+        && let Ok(guard) = lock.read()
+        && let Some(hook) = guard.as_ref()
+        && let Some(res) = hook(player_uuid, node)
+    {
+        return res;
     }
 
     if is_player_op(player_uuid) {
@@ -443,15 +451,24 @@ pub fn has_permission(player_uuid: u128, node: &str) -> bool {
         return true;
     }
 
-    permission_manager().read().unwrap().has_permission(player_uuid, node)
+    permission_manager()
+        .read()
+        .unwrap()
+        .has_permission(player_uuid, node)
 }
 
 pub fn save_permissions() -> Result<(), std::io::Error> {
-    permission_manager().read().unwrap().save_to_file(PERMISSIONS_FILE)
+    permission_manager()
+        .read()
+        .unwrap()
+        .save_to_file(PERMISSIONS_FILE)
 }
 
 pub fn reload_permissions() -> Result<(), std::io::Error> {
-    permission_manager().write().unwrap().load_from_file(PERMISSIONS_FILE)
+    permission_manager()
+        .write()
+        .unwrap()
+        .load_from_file(PERMISSIONS_FILE)
 }
 
 pub fn load_permissions() -> Result<(), std::io::Error> {
@@ -459,7 +476,7 @@ pub fn load_permissions() -> Result<(), std::io::Error> {
 }
 
 pub fn set_user_permission(uuid: u128, username: &str, node: &str, value: bool) {
-    let mgr = permission_manager().write().unwrap();
+    let mgr = permission_manager().read().unwrap();
     let mut user = mgr.get_or_create_user(uuid, username);
     user.add_permission(node, value);
     mgr.set_user(user);
@@ -481,12 +498,11 @@ pub fn is_player_op(uuid: u128) -> bool {
     if uuid == 0 {
         return true;
     }
-    if let Some(lock) = TRANSIENT_OPS.get() {
-        if let Ok(guard) = lock.read() {
-            if guard.contains(&uuid) {
-                return true;
-            }
-        }
+    if let Some(lock) = TRANSIENT_OPS.get()
+        && let Ok(guard) = lock.read()
+        && guard.contains(&uuid)
+    {
+        return true;
     }
     if permission_manager().read().unwrap().is_op(uuid) {
         return true;
@@ -503,7 +519,7 @@ pub fn set_player_op_transient(uuid: u128, username: &str, op: bool) {
             guard.remove(&uuid);
         }
     }
-    let mgr = permission_manager().write().unwrap();
+    let mgr = permission_manager().read().unwrap();
     let mut user = mgr.get_or_create_user(uuid, username);
     user.is_op = op;
     mgr.set_user(user);
@@ -554,7 +570,10 @@ pub fn get_player_groups(uuid: u128) -> Vec<String> {
 }
 
 pub fn find_user_by_name(username: &str) -> Option<quill_api::permission::PermissionUser> {
-    permission_manager().read().unwrap().find_user_by_name(username)
+    permission_manager()
+        .read()
+        .unwrap()
+        .find_user_by_name(username)
 }
 
 pub fn add_player_group(uuid: u128, username: &str, group: &str) {
@@ -628,7 +647,11 @@ pub fn set_group_prefix(group: &str, prefix: Option<String>) {
 }
 
 pub fn get_group_prefix(group: &str) -> Option<String> {
-    permission_manager().read().unwrap().get_group(group).and_then(|g| g.prefix)
+    permission_manager()
+        .read()
+        .unwrap()
+        .get_group(group)
+        .and_then(|g| g.prefix)
 }
 
 pub fn set_group_suffix(group: &str, suffix: Option<String>) {
@@ -642,7 +665,11 @@ pub fn set_group_suffix(group: &str, suffix: Option<String>) {
 }
 
 pub fn get_group_suffix(group: &str) -> Option<String> {
-    permission_manager().read().unwrap().get_group(group).and_then(|g| g.suffix)
+    permission_manager()
+        .read()
+        .unwrap()
+        .get_group(group)
+        .and_then(|g| g.suffix)
 }
 
 pub fn set_group_weight(group: &str, weight: i32) {
@@ -656,7 +683,11 @@ pub fn set_group_weight(group: &str, weight: i32) {
 }
 
 pub fn get_group_weight(group: &str) -> Option<i32> {
-    permission_manager().read().unwrap().get_group(group).map(|g| g.weight)
+    permission_manager()
+        .read()
+        .unwrap()
+        .get_group(group)
+        .map(|g| g.weight)
 }
 
 pub fn add_group_parent(group: &str, parent: &str) {
@@ -774,9 +805,18 @@ fn plugins_cache() -> &'static RwLock<Vec<PluginInfo>> {
 pub fn commands_registry() -> &'static RwLock<HashMap<String, Arc<dyn Command>>> {
     COMMANDS_REGISTRY.get_or_init(|| {
         let mut map: HashMap<String, Arc<dyn Command>> = HashMap::new();
-        map.insert("quill".into(), Arc::new(crate::builtin_commands::QuillCommand));
-        map.insert("plugins".into(), Arc::new(crate::builtin_commands::PluginsCommand));
-        map.insert("plugin".into(), Arc::new(crate::builtin_commands::PluginCommand));
+        map.insert(
+            "quill".into(),
+            Arc::new(crate::builtin_commands::QuillCommand),
+        );
+        map.insert(
+            "plugins".into(),
+            Arc::new(crate::builtin_commands::PluginsCommand),
+        );
+        map.insert(
+            "plugin".into(),
+            Arc::new(crate::builtin_commands::PluginCommand),
+        );
         RwLock::new(map)
     })
 }
@@ -789,17 +829,11 @@ pub fn cached_plugin_infos() -> Vec<PluginInfo> {
 }
 
 pub fn cached_plugin_names() -> Vec<String> {
-    cached_plugin_infos()
-        .into_iter()
-        .map(|p| p.name)
-        .collect()
+    cached_plugin_infos().into_iter().map(|p| p.name).collect()
 }
 
 pub fn cached_plugin_count() -> usize {
-    plugins_cache()
-        .read()
-        .map(|l| l.len())
-        .unwrap_or(0)
+    plugins_cache().read().map(|l| l.len()).unwrap_or(0)
 }
 
 pub fn registered_command_names_for(player_uuid: Option<u128>) -> Vec<String> {
@@ -809,10 +843,10 @@ pub fn registered_command_names_for(player_uuid: Option<u128>) -> Vec<String> {
     let mut names: Vec<String> = registry
         .iter()
         .filter(|(_, cmd)| {
-            if let Some(uuid) = player_uuid {
-                if let Some(perm) = cmd.permission() {
-                    return has_permission(uuid, perm);
-                }
+            if let Some(uuid) = player_uuid
+                && let Some(perm) = cmd.permission()
+            {
+                return has_permission(uuid, perm);
             }
             true
         })
@@ -868,7 +902,11 @@ impl PluginManager {
 
     pub fn register_plugin(&mut self, mut plugin: Box<dyn Plugin>) {
         let meta = plugin.metadata();
-        while let Some(idx) = self.plugins.iter().position(|p| p.metadata().name.eq_ignore_ascii_case(&meta.name)) {
+        while let Some(idx) = self
+            .plugins
+            .iter()
+            .position(|p| p.metadata().name.eq_ignore_ascii_case(&meta.name))
+        {
             let mut old = self.plugins.remove(idx);
             log::info!("Replacing existing Quill plugin: {}", meta.name);
             begin_plugin_call_for(&meta.name);
@@ -892,7 +930,11 @@ impl PluginManager {
     pub fn reload_plugin(&mut self, mut new_plugin: Box<dyn Plugin>) {
         let name = new_plugin.metadata().name;
         unregister_plugin_commands(&name);
-        while let Some(idx) = self.plugins.iter().position(|p| p.metadata().name.eq_ignore_ascii_case(&name)) {
+        while let Some(idx) = self
+            .plugins
+            .iter()
+            .position(|p| p.metadata().name.eq_ignore_ascii_case(&name))
+        {
             let mut old = self.plugins.remove(idx);
             log::info!("Hot-reloading Quill plugin: {name}");
             begin_plugin_call_for(&name);
@@ -916,9 +958,11 @@ impl PluginManager {
             .trim_end_matches(".script")
             .trim_end_matches(".lua")
             .trim_end_matches(".wasm");
-        if let Some(idx) = self.plugins.iter().position(|p| {
-            p.metadata().name.eq_ignore_ascii_case(clean)
-        }) {
+        if let Some(idx) = self
+            .plugins
+            .iter()
+            .position(|p| p.metadata().name.eq_ignore_ascii_case(clean))
+        {
             let mut plugin = self.plugins.remove(idx);
             let plugin_name = plugin.metadata().name;
             log::info!("Unloading Quill plugin: {}", plugin_name);
@@ -1219,12 +1263,7 @@ impl PluginManager {
     }
 
     pub fn dispatch_packet_send(&mut self, event: &mut PacketSendEvent) {
-        self.dispatch_cancellable(
-            event,
-            |_, _| {},
-            |_, _, _| {},
-            |p, e| p.on_packet_send(e),
-        );
+        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_packet_send(e));
     }
 
     pub fn dispatch_packet_receive(&mut self, event: &mut PacketReceiveEvent) {
@@ -1545,7 +1584,12 @@ impl PluginManager {
     }
 
     pub fn dispatch_weather_change(&mut self, event: &mut WeatherChangeEvent) {
-        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_weather_change(e));
+        self.dispatch_cancellable(
+            event,
+            |_, _| {},
+            |_, _, _| {},
+            |p, e| p.on_weather_change(e),
+        );
     }
 
     pub fn dispatch_server_shutdown(&mut self, event: &ServerShutdownEvent) {
@@ -1561,7 +1605,12 @@ impl PluginManager {
     }
 
     pub fn dispatch_entity_explode(&mut self, event: &mut EntityExplodeEvent) {
-        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_entity_explode(e));
+        self.dispatch_cancellable(
+            event,
+            |_, _| {},
+            |_, _, _| {},
+            |p, e| p.on_entity_explode(e),
+        );
     }
 
     pub fn dispatch_furnace_smelt(&mut self, event: &mut FurnaceSmeltEvent) {
@@ -1613,12 +1662,7 @@ impl PluginManager {
     }
 
     pub fn dispatch_player_portal(&mut self, event: &mut PlayerPortalEvent) {
-        self.dispatch_cancellable(
-            event,
-            |_, _| {},
-            |_, _, _| {},
-            |p, e| p.on_player_portal(e),
-        );
+        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_player_portal(e));
     }
 
     pub fn dispatch_block_grow(&mut self, event: &mut BlockGrowEvent) {
@@ -1669,7 +1713,13 @@ impl PluginManager {
             event,
             |e, ctx| {
                 ctx.set_i64("entity_id", i64::from(e.entity_id));
-                ctx.set_str("player_name", e.player.as_ref().map(|p| p.name.clone()).unwrap_or_default());
+                ctx.set_str(
+                    "player_name",
+                    e.player
+                        .as_ref()
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default(),
+                );
                 ctx.set_i64("x", i64::from(e.pos.x));
                 ctx.set_i64("y", i64::from(e.pos.y));
                 ctx.set_i64("z", i64::from(e.pos.z));
@@ -1702,12 +1752,7 @@ impl PluginManager {
     }
 
     pub fn dispatch_block_from_to(&mut self, event: &mut BlockFromToEvent) {
-        self.dispatch_cancellable(
-            event,
-            |_, _| {},
-            |_, _, _| {},
-            |p, e| p.on_block_from_to(e),
-        );
+        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_block_from_to(e));
     }
 
     pub fn dispatch_broadcast_message(&mut self, event: &mut BroadcastMessageEvent) {
@@ -1720,12 +1765,7 @@ impl PluginManager {
     }
 
     pub fn dispatch_enchant_item(&mut self, event: &mut EnchantItemEvent) {
-        self.dispatch_cancellable(
-            event,
-            |_, _| {},
-            |_, _, _| {},
-            |p, e| p.on_enchant_item(e),
-        );
+        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_enchant_item(e));
     }
 
     pub fn dispatch_entity_damage_by_block(&mut self, event: &mut EntityDamageByBlockEvent) {
@@ -1769,12 +1809,7 @@ impl PluginManager {
     }
 
     pub fn dispatch_portal_create(&mut self, event: &mut PortalCreateEvent) {
-        self.dispatch_cancellable(
-            event,
-            |_, _| {},
-            |_, _, _| {},
-            |p, e| p.on_portal_create(e),
-        );
+        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_portal_create(e));
     }
 
     pub fn dispatch_prepare_item_craft(&mut self, event: &mut PrepareItemCraftEvent) {
@@ -1791,29 +1826,32 @@ impl PluginManager {
                 }
             }
         }
-        let prev = active_event_context().lock().ok().map(|g| g.clone()).unwrap_or_default();
+        let prev = active_event_context()
+            .lock()
+            .ok()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         self.dispatch_ordered(event.name(), |p| p.on_prepare_item_craft(event));
-        if let Ok(ctx) = active_event_context().lock() {
-            if ctx.get_i64("result_item_id") != prev.get_i64("result_item_id")
+        if let Ok(ctx) = active_event_context().lock()
+            && (ctx.get_i64("result_item_id") != prev.get_i64("result_item_id")
                 || ctx.get_i64("result_count") != prev.get_i64("result_count")
-                || ctx.get_i64("result_custom_model_data") != prev.get_i64("result_custom_model_data")
-                || ctx.get_str("result_name") != prev.get_str("result_name")
-            {
-                if let Some(id) = ctx.get_i64("result_item_id") {
-                    if id <= 0 {
-                        event.result = None;
-                    } else {
-                        let count = ctx.get_i64("result_count").unwrap_or(1).max(1) as i32;
-                        let mut st = quill_api::item::ItemStack::new(id as i32, count);
-                        if let Some(cmd) = ctx.get_i64("result_custom_model_data") {
-                            st.custom_model_data = Some(cmd as i32);
-                        }
-                        if let Some(name) = ctx.get_str("result_name") {
-                            st.custom_name = Some(name.to_string());
-                        }
-                        event.result = Some(st);
-                    }
+                || ctx.get_i64("result_custom_model_data")
+                    != prev.get_i64("result_custom_model_data")
+                || ctx.get_str("result_name") != prev.get_str("result_name"))
+            && let Some(id) = ctx.get_i64("result_item_id")
+        {
+            if id <= 0 {
+                event.result = None;
+            } else {
+                let count = ctx.get_i64("result_count").unwrap_or(1).max(1) as i32;
+                let mut st = quill_api::item::ItemStack::new(id as i32, count);
+                if let Some(cmd) = ctx.get_i64("result_custom_model_data") {
+                    st.custom_model_data = Some(cmd as i32);
                 }
+                if let Some(name) = ctx.get_str("result_name") {
+                    st.custom_name = Some(name.to_string());
+                }
+                event.result = Some(st);
             }
         }
     }
@@ -1832,12 +1870,7 @@ impl PluginManager {
     }
 
     pub fn dispatch_world_unload(&mut self, event: &mut WorldUnloadEvent) {
-        self.dispatch_cancellable(
-            event,
-            |_, _| {},
-            |_, _, _| {},
-            |p, e| p.on_world_unload(e),
-        );
+        self.dispatch_cancellable(event, |_, _| {}, |_, _, _| {}, |p, e| p.on_world_unload(e));
     }
 
     pub fn dispatch_lightning_strike(&mut self, event: &mut LightningStrikeEvent) {
@@ -2023,30 +2056,30 @@ pub fn on_tick(tick: u64) {
         .map(|mut queue| std::mem::take(&mut *queue))
         .unwrap_or_default();
 
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let event = ServerTickEvent { tick };
-            manager.dispatch_server_tick(&event);
-            for (plugin_name, callback) in due {
-                for plugin in &mut manager.plugins {
-                    if plugin_name.is_empty() || plugin.metadata().name == plugin_name {
-                        begin_plugin_call_for(&plugin.metadata().name);
-                        plugin.on_scheduled_task(&callback);
-                        end_plugin_call();
-                    }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let event = ServerTickEvent { tick };
+        manager.dispatch_server_tick(&event);
+        for (plugin_name, callback) in due {
+            for plugin in &mut manager.plugins {
+                if plugin_name.is_empty() || plugin.metadata().name == plugin_name {
+                    begin_plugin_call_for(&plugin.metadata().name);
+                    plugin.on_scheduled_task(&callback);
+                    end_plugin_call();
                 }
             }
-            for (plugin_name, callback) in async_due {
-                for plugin in &mut manager.plugins {
-                    if plugin_name.is_empty() || plugin.metadata().name == plugin_name {
-                        begin_plugin_call_for(&plugin.metadata().name);
-                        plugin.on_scheduled_task(&callback);
-                        end_plugin_call();
-                    }
-                }
-            }
-            process_inter_plugin_requests(&mut manager);
         }
+        for (plugin_name, callback) in async_due {
+            for plugin in &mut manager.plugins {
+                if plugin_name.is_empty() || plugin.metadata().name == plugin_name {
+                    begin_plugin_call_for(&plugin.metadata().name);
+                    plugin.on_scheduled_task(&callback);
+                    end_plugin_call();
+                }
+            }
+        }
+        process_inter_plugin_requests(&mut manager);
     }
 }
 
@@ -2055,7 +2088,9 @@ static PLUGINS_INITIALIZED: OnceLock<()> = OnceLock::new();
 fn ensure_plugins_loaded() {
     PLUGINS_INITIALIZED.get_or_init(|| {
         let _ = permission_manager();
-        crate::wasm::loader::load_all_at_startup(std::path::Path::new(crate::wasm::DEFAULT_PLUGINS_DIR));
+        crate::wasm::loader::load_all_at_startup(std::path::Path::new(
+            crate::wasm::DEFAULT_PLUGINS_DIR,
+        ));
         let scripts = crate::lua::loader::load_scripts_from_dir("scripts");
         if let Ok(mut manager) = global_manager().lock() {
             for script in scripts {
@@ -2086,17 +2121,17 @@ pub fn on_player_login(
 ) {
     ensure_plugins_loaded();
     record_player_history(uuid, name, address);
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let player = PlayerRef::new(uuid, name.to_string());
-            let mut event = PlayerLoginEvent::new(player);
-            event.address = address.to_string();
-            manager.dispatch_player_login(&mut event);
-            if event.cancelled {
-                *cancelled = true;
-                if let Some(msg) = event.kick_message {
-                    *kick_message = msg;
-                }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let player = PlayerRef::new(uuid, name.to_string());
+        let mut event = PlayerLoginEvent::new(player);
+        event.address = address.to_string();
+        manager.dispatch_player_login(&mut event);
+        if event.cancelled {
+            *cancelled = true;
+            if let Some(msg) = event.kick_message {
+                *kick_message = msg;
             }
         }
     }
@@ -2111,21 +2146,21 @@ pub fn on_player_join(uuid: u128, name: &str) {
     }
     {
         let is_op = check_ops_json(uuid) || check_ops_json_by_name(name).is_some();
-        let mgr = permission_manager().write().unwrap();
+        let mgr = permission_manager().read().unwrap();
         let mut user = mgr.get_or_create_user(uuid, name);
         if is_op {
             user.is_op = true;
             mgr.set_user(user);
         }
     }
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let event = PlayerJoinEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                join_message: None,
-            };
-            manager.dispatch_player_join(&event);
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let event = PlayerJoinEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            join_message: None,
+        };
+        manager.dispatch_player_join(&event);
     }
 }
 
@@ -2139,14 +2174,14 @@ pub fn on_player_quit(uuid: u128, name: &str) {
     if let Some(lock) = PLAYER_SNEAKING.get() {
         lock.write().unwrap().remove(&uuid);
     }
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let event = PlayerQuitEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                quit_message: None,
-            };
-            manager.dispatch_player_quit(&event);
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let event = PlayerQuitEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            quit_message: None,
+        };
+        manager.dispatch_player_quit(&event);
     }
 }
 
@@ -2158,129 +2193,100 @@ pub enum ChatDispatchResult {
 }
 
 pub fn on_player_chat(uuid: u128, name: &str, message: &str) -> ChatDispatchResult {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PlayerChatEvent::new(
-                quill_api::types::PlayerRef::new(uuid, name),
-                message,
-            );
-            manager.dispatch_player_chat(&mut event);
-            if event.cancelled {
-                return ChatDispatchResult::Cancelled;
-            }
-            if let Some(fmt) = event.formatted {
-                let player = quill_api::types::PlayerRef::new(uuid, name);
-                return ChatDispatchResult::Formatted(crate::placeholder::set_placeholders(
-                    Some(&player),
-                    &fmt,
-                ));
-            }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PlayerChatEvent::new(quill_api::types::PlayerRef::new(uuid, name), message);
+        manager.dispatch_player_chat(&mut event);
+        if event.cancelled {
+            return ChatDispatchResult::Cancelled;
+        }
+        if let Some(fmt) = event.formatted {
+            let player = quill_api::types::PlayerRef::new(uuid, name);
+            return ChatDispatchResult::Formatted(crate::placeholder::set_placeholders(
+                Some(&player),
+                &fmt,
+            ));
         }
     }
     ChatDispatchResult::Default
 }
 
-pub fn on_block_break(
-    uuid: u128,
-    name: &str,
-    x: i32,
-    y: i32,
-    z: i32,
-    block_state_id: i32,
-) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = BlockBreakEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                pos: quill_api::types::BlockPos::new(x, y, z),
-                block_state_id,
-                cancelled: false,
-            };
-            manager.dispatch_block_break(&mut event);
-            return event.cancelled;
-        }
+pub fn on_block_break(uuid: u128, name: &str, x: i32, y: i32, z: i32, block_state_id: i32) -> bool {
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = BlockBreakEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            pos: quill_api::types::BlockPos::new(x, y, z),
+            block_state_id,
+            cancelled: false,
+        };
+        manager.dispatch_block_break(&mut event);
+        return event.cancelled;
     }
     false
 }
 
-pub fn on_player_bucket_empty(
-    uuid: u128,
-    name: &str,
-    x: i32,
-    y: i32,
-    z: i32,
-    fluid: &str,
-) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PlayerBucketEmptyEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                pos: quill_api::types::BlockPos::new(x, y, z),
-                fluid: fluid.to_string(),
-                cancelled: false,
-            };
-            manager.dispatch_player_bucket_empty(&mut event);
-            return event.cancelled;
-        }
+pub fn on_player_bucket_empty(uuid: u128, name: &str, x: i32, y: i32, z: i32, fluid: &str) -> bool {
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PlayerBucketEmptyEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            pos: quill_api::types::BlockPos::new(x, y, z),
+            fluid: fluid.to_string(),
+            cancelled: false,
+        };
+        manager.dispatch_player_bucket_empty(&mut event);
+        return event.cancelled;
     }
     false
 }
 
-pub fn on_player_bucket_fill(
-    uuid: u128,
-    name: &str,
-    x: i32,
-    y: i32,
-    z: i32,
-    item: &str,
-) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PlayerBucketFillEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                pos: quill_api::types::BlockPos::new(x, y, z),
-                item: item.to_string(),
-                cancelled: false,
-            };
-            manager.dispatch_player_bucket_fill(&mut event);
-            return event.cancelled;
-        }
+pub fn on_player_bucket_fill(uuid: u128, name: &str, x: i32, y: i32, z: i32, item: &str) -> bool {
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PlayerBucketFillEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            pos: quill_api::types::BlockPos::new(x, y, z),
+            item: item.to_string(),
+            cancelled: false,
+        };
+        manager.dispatch_player_bucket_fill(&mut event);
+        return event.cancelled;
     }
     false
 }
 
-pub fn on_player_shear_entity(
-    uuid: u128,
-    name: &str,
-    entity_id: i32,
-    off_hand: bool,
-) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PlayerShearEntityEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                entity_id,
-                off_hand,
-                cancelled: false,
-            };
-            manager.dispatch_player_shear_entity(&mut event);
-            return event.cancelled;
-        }
+pub fn on_player_shear_entity(uuid: u128, name: &str, entity_id: i32, off_hand: bool) -> bool {
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PlayerShearEntityEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            entity_id,
+            off_hand,
+            cancelled: false,
+        };
+        manager.dispatch_player_shear_entity(&mut event);
+        return event.cancelled;
     }
     false
 }
 
 pub fn on_block_place(uuid: u128, name: &str, x: i32, y: i32, z: i32) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = BlockPlaceEvent {
-                player: quill_api::types::PlayerRef::new(uuid, name),
-                pos: quill_api::types::BlockPos::new(x, y, z),
-                cancelled: false,
-            };
-            manager.dispatch_block_place(&mut event);
-            return event.cancelled;
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = BlockPlaceEvent {
+            player: quill_api::types::PlayerRef::new(uuid, name),
+            pos: quill_api::types::BlockPos::new(x, y, z),
+            cancelled: false,
+        };
+        manager.dispatch_block_place(&mut event);
+        return event.cancelled;
     }
     false
 }
@@ -2303,7 +2309,11 @@ fn parse_uuid_arg(text: &str) -> Option<u128> {
 fn online_players_snapshot() -> Vec<(u128, String)> {
     ONLINE_PLAYERS
         .get()
-        .and_then(|lock| lock.read().ok().map(|map| map.iter().map(|(u, n)| (*u, n.clone())).collect()))
+        .and_then(|lock| {
+            lock.read()
+                .ok()
+                .map(|map| map.iter().map(|(u, n)| (*u, n.clone())).collect())
+        })
         .unwrap_or_default()
 }
 
@@ -2318,7 +2328,10 @@ fn resolve_player_arg(sender: &CommandSender, raw: &str) -> Result<CommandArgVal
         };
     }
     let players = online_players_snapshot();
-    if let Some((uuid, name)) = players.iter().find(|(_, name)| name.eq_ignore_ascii_case(raw)) {
+    if let Some((uuid, name)) = players
+        .iter()
+        .find(|(_, name)| name.eq_ignore_ascii_case(raw))
+    {
         return Ok(CommandArgValue::Player {
             uuid: uuid.to_string(),
             name: name.clone(),
@@ -2358,7 +2371,9 @@ fn resolve_entity_arg(sender: &CommandSender, raw: &str) -> Result<CommandArgVal
         };
     }
     let player = resolve_player_arg(sender, raw)?;
-    let uuid = player.player_uuid().ok_or_else(|| format!("unknown entity: {raw}"))?;
+    let uuid = player
+        .player_uuid()
+        .ok_or_else(|| format!("unknown entity: {raw}"))?;
     let id = get_player_entity_id(uuid).ok_or_else(|| format!("player {raw} has no entity"))?;
     let kind = get_entity_snapshot(id)
         .map(|e| e.kind)
@@ -2395,7 +2410,9 @@ fn parse_command_args(
     let mut parsed = Vec::with_capacity(spec.len());
     let mut at = 0;
     let base = match sender {
-        CommandSender::Player(player) => get_player_position(player.uuid).map(|(x, y, z, _, _)| [x, y, z]),
+        CommandSender::Player(player) => {
+            get_player_position(player.uuid).map(|(x, y, z, _, _)| [x, y, z])
+        }
         CommandSender::Console => None,
     };
     for kind in spec {
@@ -2409,7 +2426,9 @@ fn parse_command_args(
                 let y = parse_coordinate(raw[at + 1], base.map(|b| b[1]), "y")?;
                 let z = parse_coordinate(raw[at + 2], base.map(|b| b[2]), "z")?;
                 at += 3;
-                parsed.push(CommandArgValue::BlockPos(quill_api::types::BlockPos::new(x, y, z)));
+                parsed.push(CommandArgValue::BlockPos(quill_api::types::BlockPos::new(
+                    x, y, z,
+                )));
             }
             _ => {
                 let token = *raw
@@ -2446,7 +2465,11 @@ fn parse_command_args(
     Ok(parsed)
 }
 
-fn command_tab_suggestions(sender: &CommandSender, spec: &[CommandArg], args: &[String]) -> Vec<String> {
+fn command_tab_suggestions(
+    sender: &CommandSender,
+    spec: &[CommandArg],
+    args: &[String],
+) -> Vec<String> {
     if args.is_empty() {
         return Vec::new();
     }
@@ -2454,7 +2477,11 @@ fn command_tab_suggestions(sender: &CommandSender, spec: &[CommandArg], args: &[
     let mut at = 0;
     let mut kind = None;
     for candidate in spec {
-        let width = if matches!(candidate, CommandArg::BlockPos) { 3 } else { 1 };
+        let width = if matches!(candidate, CommandArg::BlockPos) {
+            3
+        } else {
+            1
+        };
         if token_index < at + width {
             kind = Some(*candidate);
             break;
@@ -2466,14 +2493,20 @@ fn command_tab_suggestions(sender: &CommandSender, spec: &[CommandArg], args: &[
     match kind {
         Some(CommandArg::Player) => {
             for (_, name) in online_players_snapshot() {
-                if name.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+                if name
+                    .to_ascii_lowercase()
+                    .starts_with(&prefix.to_ascii_lowercase())
+                {
                     out.push(name);
                 }
             }
         }
         Some(CommandArg::Entity) => {
             for (_, name) in online_players_snapshot() {
-                if name.to_ascii_lowercase().starts_with(&prefix.to_ascii_lowercase()) {
+                if name
+                    .to_ascii_lowercase()
+                    .starts_with(&prefix.to_ascii_lowercase())
+                {
                     out.push(name);
                 }
             }
@@ -2500,12 +2533,7 @@ fn command_tab_suggestions(sender: &CommandSender, spec: &[CommandArg], args: &[
     out
 }
 
-pub fn on_player_command(
-    uuid: u128,
-    name: &str,
-    command: &str,
-    replies: &mut Vec<String>,
-) -> bool {
+pub fn on_player_command(uuid: u128, name: &str, command: &str, replies: &mut Vec<String>) -> bool {
     ensure_plugins_loaded();
     let player = PlayerRef::new(uuid, name);
     let mut event = PlayerCommandPreprocessEvent {
@@ -2520,10 +2548,7 @@ pub fn on_player_command(
         return true;
     }
 
-    let parts: Vec<&str> = command
-        .trim_start_matches('/')
-        .split_whitespace()
-        .collect();
+    let parts: Vec<&str> = command.trim_start_matches('/').split_whitespace().collect();
     if parts.is_empty() {
         return false;
     }
@@ -2535,21 +2560,22 @@ pub fn on_player_command(
             return false;
         };
         registry.get(cmd_name).cloned().or_else(|| {
-            registry.iter()
+            registry
+                .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(cmd_name))
                 .map(|(_, v)| v.clone())
         })
     };
 
     if let Some(cmd) = cmd {
-        if let Some(perm) = cmd.permission() {
-            if !has_permission(uuid, perm) {
-                let msg = cmd.permission_message().unwrap_or(
+        if let Some(perm) = cmd.permission()
+            && !has_permission(uuid, perm)
+        {
+            let msg = cmd.permission_message().unwrap_or(
                     "<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray>» <red>Nincs jogosultságod a parancs használatához!</red>"
                 );
-                replies.push(msg.to_string());
-                return true;
-            }
+            replies.push(msg.to_string());
+            return true;
         }
 
         let sender = CommandSender::Player(player);
@@ -2594,22 +2620,19 @@ pub fn on_player_command(
     }
 }
 
-pub fn on_console_command(
-    command: &str,
-    replies: &mut Vec<String>,
-) -> bool {
+pub fn on_console_command(command: &str, replies: &mut Vec<String>) -> bool {
     ensure_plugins_loaded();
     let mut server_event = ServerCommandEvent {
         sender: "CONSOLE".to_string(),
         command: command.to_string(),
         cancelled: false,
     };
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            manager.dispatch_server_command(&mut server_event);
-            if server_event.cancelled {
-                return true;
-            }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        manager.dispatch_server_command(&mut server_event);
+        if server_event.cancelled {
+            return true;
         }
     }
     let clean = command.trim().trim_start_matches('/');
@@ -2625,7 +2648,8 @@ pub fn on_console_command(
             return false;
         };
         registry.get(cmd_name).cloned().or_else(|| {
-            registry.iter()
+            registry
+                .iter()
                 .find(|(k, _)| k.eq_ignore_ascii_case(cmd_name))
                 .map(|(_, v)| v.clone())
         })
@@ -2664,7 +2688,9 @@ pub fn on_console_command(
                 } else {
                     "ismeretlen hiba".to_string()
                 };
-                log::error!("[Quill] Console command '/{cmd_name}' panicked during execution: {msg}");
+                log::error!(
+                    "[Quill] Console command '/{cmd_name}' panicked during execution: {msg}"
+                );
                 replies.push(format!("<b><gradient:#F66D2B:#FF8945>QUILL</gradient></b> <dark_gray>» <red>Hiba történt a parancs futtatásakor: {msg}</red>"));
                 true
             }
@@ -2675,73 +2701,73 @@ pub fn on_console_command(
 }
 
 pub fn on_player_move(uuid: u128, name: &str, from: [f64; 3], to: [f64; 3]) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PlayerMoveEvent {
-                player: PlayerRef::new(uuid, name),
-                from,
-                to,
-                cancelled: false,
-            };
-            manager.dispatch_player_move(&mut event);
-            return event.cancelled;
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PlayerMoveEvent {
+            player: PlayerRef::new(uuid, name),
+            from,
+            to,
+            cancelled: false,
+        };
+        manager.dispatch_player_move(&mut event);
+        return event.cancelled;
     }
     false
 }
 
 pub fn filter_outbound_packet(uuid: u128, packet_id: i32, data: &mut Vec<u8>) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            if let Ok(mut guard) = PACKET_DATA_OVERRIDE.get_or_init(|| Mutex::new(None)).lock() {
-                *guard = None;
-            }
-            let mut event = PacketSendEvent {
-                player_uuid: uuid,
-                packet_id,
-                data: data.clone(),
-                cancelled: false,
-            };
-            manager.dispatch_packet_send(&mut event);
-            if let Some(bytes) = PACKET_DATA_OVERRIDE
-                .get()
-                .and_then(|lock| lock.lock().ok().and_then(|mut g| g.take()))
-            {
-                event.data = bytes;
-            }
-            if event.data != *data {
-                *data = event.data;
-            }
-            return event.cancelled;
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        if let Ok(mut guard) = PACKET_DATA_OVERRIDE.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = None;
         }
+        let mut event = PacketSendEvent {
+            player_uuid: uuid,
+            packet_id,
+            data: data.clone(),
+            cancelled: false,
+        };
+        manager.dispatch_packet_send(&mut event);
+        if let Some(bytes) = PACKET_DATA_OVERRIDE
+            .get()
+            .and_then(|lock| lock.lock().ok().and_then(|mut g| g.take()))
+        {
+            event.data = bytes;
+        }
+        if event.data != *data {
+            *data = event.data;
+        }
+        return event.cancelled;
     }
     false
 }
 
 pub fn filter_inbound_packet(uuid: u128, packet_id: i32, data: &mut Vec<u8>) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            if let Ok(mut guard) = PACKET_DATA_OVERRIDE.get_or_init(|| Mutex::new(None)).lock() {
-                *guard = None;
-            }
-            let mut event = PacketReceiveEvent {
-                player_uuid: uuid,
-                packet_id,
-                data: data.clone(),
-                cancelled: false,
-            };
-            manager.dispatch_packet_receive(&mut event);
-            if let Some(bytes) = PACKET_DATA_OVERRIDE
-                .get()
-                .and_then(|lock| lock.lock().ok().and_then(|mut g| g.take()))
-            {
-                event.data = bytes;
-            }
-            if event.data != *data {
-                *data = event.data;
-            }
-            return event.cancelled;
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        if let Ok(mut guard) = PACKET_DATA_OVERRIDE.get_or_init(|| Mutex::new(None)).lock() {
+            *guard = None;
         }
+        let mut event = PacketReceiveEvent {
+            player_uuid: uuid,
+            packet_id,
+            data: data.clone(),
+            cancelled: false,
+        };
+        manager.dispatch_packet_receive(&mut event);
+        if let Some(bytes) = PACKET_DATA_OVERRIDE
+            .get()
+            .and_then(|lock| lock.lock().ok().and_then(|mut g| g.take()))
+        {
+            event.data = bytes;
+        }
+        if event.data != *data {
+            *data = event.data;
+        }
+        return event.cancelled;
     }
     false
 }
@@ -2769,45 +2795,44 @@ pub fn on_inventory_click(
     cursor: Option<quill_api::item::ItemStack>,
     current_item: Option<quill_api::item::ItemStack>,
 ) -> InventoryClickResult {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = InventoryClickEvent {
-                player: PlayerRef::new(uuid, name),
-                container_id,
-                slot,
-                button,
-                click_type,
-                cursor: cursor.clone(),
-                current_item: current_item.clone(),
-                cancelled: false,
-            };
-            manager.dispatch_inventory_click(&mut event);
-            if custom_inventory_blocks_click(container_id) {
-                return InventoryClickResult {
-                    cancelled: true,
-                    ..Default::default()
-                };
-            }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = InventoryClickEvent {
+            player: PlayerRef::new(uuid, name),
+            container_id,
+            slot,
+            button,
+            click_type,
+            cursor: cursor.clone(),
+            current_item: current_item.clone(),
+            cancelled: false,
+        };
+        manager.dispatch_inventory_click(&mut event);
+        if custom_inventory_blocks_click(container_id) {
             return InventoryClickResult {
-                cancelled: event.cancelled,
-                cursor: (event.cursor != cursor).then(|| event.cursor.clone()),
-                current_item: (event.current_item != current_item)
-                    .then(|| event.current_item.clone()),
+                cancelled: true,
+                ..Default::default()
             };
         }
+        return InventoryClickResult {
+            cancelled: event.cancelled,
+            cursor: (event.cursor != cursor).then(|| event.cursor.clone()),
+            current_item: (event.current_item != current_item).then(|| event.current_item.clone()),
+        };
     }
     InventoryClickResult::default()
 }
 
 pub fn on_inventory_close(uuid: u128, name: &str, container_id: i32) {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let event = InventoryCloseEvent {
-                player: PlayerRef::new(uuid, name),
-                container_id,
-            };
-            manager.dispatch_inventory_close(&event);
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let event = InventoryCloseEvent {
+            player: PlayerRef::new(uuid, name),
+            container_id,
+        };
+        manager.dispatch_inventory_close(&event);
     }
 }
 
@@ -2820,52 +2845,52 @@ pub fn on_player_interact(
     target_entity: Option<i32>,
     block: Option<[i32; 3]>,
 ) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PlayerInteractEvent {
-                player: PlayerRef::new(uuid, name),
-                action,
-                hand,
-                item,
-                target_entity_id: target_entity,
-                target_block: block.map(|b| quill_api::types::BlockPos::new(b[0], b[1], b[2])),
-                cancelled: false,
-            };
-            manager.dispatch_player_interact(&mut event);
-            return event.cancelled;
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PlayerInteractEvent {
+            player: PlayerRef::new(uuid, name),
+            action,
+            hand,
+            item,
+            target_entity_id: target_entity,
+            target_block: block.map(|b| quill_api::types::BlockPos::new(b[0], b[1], b[2])),
+            cancelled: false,
+        };
+        manager.dispatch_player_interact(&mut event);
+        return event.cancelled;
     }
     false
 }
 
 pub fn on_entity_attack(uuid: u128, name: &str, target_entity_id: i32) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = EntityDamageEvent {
-                target_entity_id,
-                attacker_player: Some(PlayerRef::new(uuid, name)),
-                damage: 1.0,
-                cancelled: false,
-            };
-            manager.dispatch_entity_damage(&mut event);
-            return event.cancelled;
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = EntityDamageEvent {
+            target_entity_id,
+            attacker_player: Some(PlayerRef::new(uuid, name)),
+            damage: 1.0,
+            cancelled: false,
+        };
+        manager.dispatch_entity_damage(&mut event);
+        return event.cancelled;
     }
     false
 }
 
 pub fn on_plugin_message(uuid: u128, name: &str, channel: &str, data: &[u8]) -> bool {
-    if let Ok(mut manager) = global_manager().try_lock() {
-        if manager.plugin_count() > 0 {
-            let mut event = PluginMessageEvent {
-                player: PlayerRef::new(uuid, name),
-                channel: channel.to_string(),
-                data: data.to_vec(),
-                cancelled: false,
-            };
-            manager.dispatch_plugin_message(&mut event);
-            return event.cancelled;
-        }
+    if let Ok(mut manager) = global_manager().try_lock()
+        && manager.plugin_count() > 0
+    {
+        let mut event = PluginMessageEvent {
+            player: PlayerRef::new(uuid, name),
+            channel: channel.to_string(),
+            data: data.to_vec(),
+            cancelled: false,
+        };
+        manager.dispatch_plugin_message(&mut event);
+        return event.cancelled;
     }
     false
 }
@@ -2883,10 +2908,10 @@ pub fn tab_complete(
         registry.get(cmd_name).cloned()
     };
     if let Some(cmd) = cmd {
-        if let Some(perm) = cmd.permission() {
-            if !has_permission(player_uuid, perm) {
-                return Vec::new();
-            }
+        if let Some(perm) = cmd.permission()
+            && !has_permission(player_uuid, perm)
+        {
+            return Vec::new();
         }
         let sender = CommandSender::Player(PlayerRef::new(player_uuid, player_name));
         let str_args: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
@@ -2927,10 +2952,18 @@ pub fn load_plugin(name: &str) -> Result<String, String> {
     let script_candidates = [
         std::path::PathBuf::from("scripts").join(clean),
         std::path::PathBuf::from("scripts").join(format!("{stem}.lua")),
-        std::path::PathBuf::from("scripts").join(clean).join("init.lua"),
-        std::path::PathBuf::from("scripts").join(clean).join("main.lua"),
-        std::path::PathBuf::from("scripts").join(stem).join("init.lua"),
-        std::path::PathBuf::from("scripts").join(stem).join("main.lua"),
+        std::path::PathBuf::from("scripts")
+            .join(clean)
+            .join("init.lua"),
+        std::path::PathBuf::from("scripts")
+            .join(clean)
+            .join("main.lua"),
+        std::path::PathBuf::from("scripts")
+            .join(stem)
+            .join("init.lua"),
+        std::path::PathBuf::from("scripts")
+            .join(stem)
+            .join("main.lua"),
     ];
     for p in &script_candidates {
         let (file_to_load, plugin_name) = if p.is_dir() {
@@ -2943,15 +2976,28 @@ pub fn load_plugin(name: &str) -> Result<String, String> {
             } else {
                 None
             };
-            let dir_stem = p.file_name().and_then(|s| s.to_str()).unwrap_or(stem).to_string();
+            let dir_stem = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(stem)
+                .to_string();
             (target, dir_stem)
         } else if p.is_file() {
             let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
             if fname == "init.lua" || fname == "main.lua" {
-                let parent_stem = p.parent().and_then(|dir| dir.file_name()).and_then(|s| s.to_str()).unwrap_or(stem).to_string();
+                let parent_stem = p
+                    .parent()
+                    .and_then(|dir| dir.file_name())
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(stem)
+                    .to_string();
                 (Some(p.clone()), parent_stem)
             } else {
-                let file_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(stem).to_string();
+                let file_stem = p
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(stem)
+                    .to_string();
                 (Some(p.clone()), file_stem)
             }
         } else {
@@ -2959,11 +3005,18 @@ pub fn load_plugin(name: &str) -> Result<String, String> {
         };
 
         if let Some(target_file) = file_to_load {
-            log::info!("[Quill] /plugin load: Talált script: {}", target_file.display());
+            log::info!(
+                "[Quill] /plugin load: Talált script: {}",
+                target_file.display()
+            );
             let content = std::fs::read_to_string(&target_file)
                 .map_err(|e| format!("Script olvasási hiba: {e}"))?;
-            let inst = crate::lua::LuaPluginInstance::from_source_with_dir(&plugin_name, &content, target_file.parent())
-                .map_err(|e| format!("Lua fordítási hiba: {e}"))?;
+            let inst = crate::lua::LuaPluginInstance::from_source_with_dir(
+                &plugin_name,
+                &content,
+                target_file.parent(),
+            )
+            .map_err(|e| format!("Lua fordítási hiba: {e}"))?;
             if let Ok(mut mgr) = global_manager().lock() {
                 mgr.reload_plugin(Box::new(inst));
                 log::info!("[Quill] /plugin load: '{plugin_name}' sikeresen aktiválva!");
@@ -2982,8 +3035,7 @@ pub fn load_plugin(name: &str) -> Result<String, String> {
     for p in &wasm_candidates {
         if p.exists() && p.is_file() {
             log::info!("[Quill] /plugin load: Talált plugin: {}", p.display());
-            let bytes = std::fs::read(p)
-                .map_err(|e| format!("Plugin olvasási hiba: {e}"))?;
+            let bytes = std::fs::read(p).map_err(|e| format!("Plugin olvasási hiba: {e}"))?;
             let toml_path = p.with_extension("toml");
             let manifest = if toml_path.exists() {
                 std::fs::read_to_string(&toml_path)
@@ -3055,9 +3107,13 @@ pub fn reload_all() -> (usize, usize) {
             mgr.reload_plugin(Box::new(s));
         }
     }
-    crate::wasm::loader::load_all_at_startup(std::path::Path::new(crate::wasm::DEFAULT_PLUGINS_DIR));
+    crate::wasm::loader::load_all_at_startup(std::path::Path::new(
+        crate::wasm::DEFAULT_PLUGINS_DIR,
+    ));
     let total = cached_plugin_count();
-    log::info!("[Quill] /plugin reload: Újratöltés kész ({total} aktív, ebből {script_count} script).");
+    log::info!(
+        "[Quill] /plugin reload: Újratöltés kész ({total} aktív, ebből {script_count} script)."
+    );
     (script_count, total)
 }
 
@@ -3396,12 +3452,7 @@ pub fn on_chunk_unload(world_name: &str, chunk_x: i32, chunk_z: i32) {
     }
 }
 
-pub fn on_entity_spawn(
-    entity_id: i32,
-    entity_type: &str,
-    world_name: &str,
-    pos: [f64; 3],
-) -> bool {
+pub fn on_entity_spawn(entity_id: i32, entity_type: &str, world_name: &str, pos: [f64; 3]) -> bool {
     if let Ok(mut mgr) = global_manager().lock() {
         let mut ev = EntitySpawnEvent {
             entity_id,
@@ -3841,11 +3892,7 @@ pub fn on_player_harvest_block(
     false
 }
 
-pub fn on_entity_teleport(
-    entity_id: i32,
-    from: [f64; 3],
-    to: [f64; 3],
-) -> bool {
+pub fn on_entity_teleport(entity_id: i32, from: [f64; 3], to: [f64; 3]) -> bool {
     if let Ok(mut mgr) = global_manager().lock() {
         let mut ev = EntityTeleportEvent {
             entity_id,
@@ -4185,11 +4232,7 @@ pub fn on_entity_damage_by_entity(
     false
 }
 
-pub fn on_entity_shoot_bow(
-    entity_id: i32,
-    projectile_entity_id: i32,
-    force: f32,
-) -> bool {
+pub fn on_entity_shoot_bow(entity_id: i32, projectile_entity_id: i32, force: f32) -> bool {
     if let Ok(mut mgr) = global_manager().lock() {
         let mut ev = EntityShootBowEvent {
             entity_id,
@@ -4385,12 +4428,7 @@ pub fn on_player_bed_leave(uuid: u128, name: &str, pos: [i32; 3]) {
     }
 }
 
-pub fn on_player_interact_entity(
-    uuid: u128,
-    name: &str,
-    target_entity_id: i32,
-    hand: i32,
-) -> bool {
+pub fn on_player_interact_entity(uuid: u128, name: &str, target_entity_id: i32, hand: i32) -> bool {
     if let Ok(mut mgr) = global_manager().lock() {
         let mut ev = PlayerInteractEntityEvent {
             player: PlayerRef {
@@ -4570,10 +4608,12 @@ pub struct PlayerQueryState {
 }
 
 static PLAYER_QUERY_STATES: OnceLock<RwLock<HashMap<u128, PlayerQueryState>>> = OnceLock::new();
-static PLAYER_INVENTORIES: OnceLock<RwLock<HashMap<u128, Vec<Option<quill_api::item::ItemStack>>>>> =
-    OnceLock::new();
-static PLAYER_MENU_CONTENTS: OnceLock<RwLock<HashMap<u128, Vec<Option<quill_api::item::ItemStack>>>>> =
-    OnceLock::new();
+static PLAYER_INVENTORIES: OnceLock<
+    RwLock<HashMap<u128, Vec<Option<quill_api::item::ItemStack>>>>,
+> = OnceLock::new();
+static PLAYER_MENU_CONTENTS: OnceLock<
+    RwLock<HashMap<u128, Vec<Option<quill_api::item::ItemStack>>>>,
+> = OnceLock::new();
 static PLAYER_EXTRA_INVENTORIES: OnceLock<RwLock<HashMap<u128, PlayerExtraInventory>>> =
     OnceLock::new();
 static PLAYER_CURSORS: OnceLock<RwLock<HashMap<u128, Option<quill_api::item::ItemStack>>>> =
@@ -4636,10 +4676,7 @@ fn player_inventories() -> &'static RwLock<HashMap<u128, Vec<Option<quill_api::i
     PLAYER_INVENTORIES.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub fn set_player_inventory_snapshot(
-    uuid: u128,
-    slots: Vec<Option<quill_api::item::ItemStack>>,
-) {
+pub fn set_player_inventory_snapshot(uuid: u128, slots: Vec<Option<quill_api::item::ItemStack>>) {
     if let Ok(mut map) = player_inventories().write() {
         map.insert(uuid, slots);
     }
@@ -4649,14 +4686,12 @@ pub fn get_player_inventory(uuid: u128) -> Option<Vec<Option<quill_api::item::It
     player_inventories().read().ok()?.get(&uuid).cloned()
 }
 
-fn player_menu_contents() -> &'static RwLock<HashMap<u128, Vec<Option<quill_api::item::ItemStack>>>> {
+fn player_menu_contents() -> &'static RwLock<HashMap<u128, Vec<Option<quill_api::item::ItemStack>>>>
+{
     PLAYER_MENU_CONTENTS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub fn set_player_menu_contents(
-    uuid: u128,
-    slots: Vec<Option<quill_api::item::ItemStack>>,
-) {
+pub fn set_player_menu_contents(uuid: u128, slots: Vec<Option<quill_api::item::ItemStack>>) {
     if let Ok(mut map) = player_menu_contents().write() {
         map.insert(uuid, slots);
     }
@@ -4787,10 +4822,12 @@ fn active_chunk_gen() -> &'static Mutex<Vec<(usize, usize, usize, u32)>> {
 }
 
 pub fn chunk_gen_set_block(x: i32, y: i32, z: i32, state_id: u32) {
-    if (0..16).contains(&x) && (0..384).contains(&y) && (0..16).contains(&z) {
-        if let Ok(mut list) = active_chunk_gen().lock() {
-            list.push((x as usize, y as usize, z as usize, state_id));
-        }
+    if (0..16).contains(&x)
+        && (0..384).contains(&y)
+        && (0..16).contains(&z)
+        && let Ok(mut list) = active_chunk_gen().lock()
+    {
+        list.push((x as usize, y as usize, z as usize, state_id));
     }
 }
 
@@ -4814,7 +4851,7 @@ pub fn on_chunk_generate(
         for y in 0..384 {
             for z in 0..16 {
                 for x in 0..16 {
-                    out.push((x as usize, y as usize, z as usize, buf.get_block(x, y, z)));
+                    out.push((x, y, z, buf.get_block(x, y, z)));
                 }
             }
         }
@@ -4822,12 +4859,12 @@ pub fn on_chunk_generate(
     }
     let mut buf = quill_api::world::ChunkBuffer::new();
     let mut any_buf = false;
-    if let Ok(mut mgr) = global_manager().lock() {
-        if mgr.plugin_count() > 0 {
-            for plugin in &mut mgr.plugins {
-                plugin.on_chunk_generate(world_name, chunk_x, chunk_z, &mut buf);
-                any_buf = true;
-            }
+    if let Ok(mut mgr) = global_manager().lock()
+        && mgr.plugin_count() > 0
+    {
+        for plugin in &mut mgr.plugins {
+            plugin.on_chunk_generate(world_name, chunk_x, chunk_z, &mut buf);
+            any_buf = true;
         }
     }
     let mut out = if let Ok(mut list) = active_chunk_gen().lock() {
@@ -4851,19 +4888,19 @@ pub fn on_chunk_generate(
 }
 
 pub fn on_mob_ai_tick(entity_id: i32, kind: &str, pos: [f64; 3]) -> Option<[f64; 3]> {
-    if let Ok(mut mgr) = global_manager().try_lock() {
-        if mgr.plugin_count() > 0 {
-            let alias = custom_entity_instances()
-                .read()
-                .ok()
-                .and_then(|map| map.get(&entity_id).cloned());
-            let reported_kind = alias.as_deref().unwrap_or(kind);
-            for plugin in &mut mgr.plugins {
-                if let Some(target) =
-                    plugin.on_mob_ai_tick(entity_id, reported_kind, pos[0], pos[1], pos[2])
-                {
-                    return Some(target);
-                }
+    if let Ok(mut mgr) = global_manager().try_lock()
+        && mgr.plugin_count() > 0
+    {
+        let alias = custom_entity_instances()
+            .read()
+            .ok()
+            .and_then(|map| map.get(&entity_id).cloned());
+        let reported_kind = alias.as_deref().unwrap_or(kind);
+        for plugin in &mut mgr.plugins {
+            if let Some(target) =
+                plugin.on_mob_ai_tick(entity_id, reported_kind, pos[0], pos[1], pos[2])
+            {
+                return Some(target);
             }
         }
     }
@@ -4919,8 +4956,7 @@ pub struct CustomItemDef {
 
 static CUSTOM_ITEMS: OnceLock<RwLock<HashMap<String, CustomItemDef>>> = OnceLock::new();
 static CUSTOM_BLOCKS: OnceLock<RwLock<HashMap<String, CustomBlockDef>>> = OnceLock::new();
-static CUSTOM_BLOCK_POSITIONS: OnceLock<RwLock<HashMap<(i32, i32, i32), String>>> =
-    OnceLock::new();
+static CUSTOM_BLOCK_POSITIONS: OnceLock<RwLock<HashMap<(i32, i32, i32), String>>> = OnceLock::new();
 static CUSTOM_ENTITIES: OnceLock<RwLock<HashMap<String, CustomEntityDef>>> = OnceLock::new();
 
 #[derive(Clone, Debug)]
@@ -5000,7 +5036,11 @@ pub fn register_custom_block_def(
 }
 
 pub fn resolve_custom_block(name: &str) -> Option<u32> {
-    custom_blocks().read().ok()?.get(name).map(|d| d.base_state_id)
+    custom_blocks()
+        .read()
+        .ok()?
+        .get(name)
+        .map(|d| d.base_state_id)
 }
 
 pub fn resolve_custom_block_def(name: &str) -> Option<CustomBlockDef> {
@@ -5080,10 +5120,7 @@ pub fn custom_block_hardness_at(pos: [i32; 3], default: f32) -> f32 {
 }
 
 pub fn custom_block_drops_at(pos: [i32; 3]) -> Option<(String, u32)> {
-    custom_block_at(pos).and_then(|def| {
-        def.drop_item
-            .map(|item| (item, def.drop_count.max(1)))
-    })
+    custom_block_at(pos).and_then(|def| def.drop_item.map(|item| (item, def.drop_count.max(1))))
 }
 
 pub fn register_custom_entity(name: &str, base_entity: &str) {
@@ -5189,7 +5226,8 @@ pub fn load_offline_player_data(uuid: u128) -> Option<serde_json::Value> {
             bytes
         }
     };
-    let (named, _) = horizon_world::nbt::read_named(&raw, horizon_world::nbt::Limits::saved()).ok()?;
+    let (named, _) =
+        horizon_world::nbt::read_named(&raw, horizon_world::nbt::Limits::saved()).ok()?;
     Some(tag_to_json(&named.tag))
 }
 
@@ -5232,7 +5270,8 @@ fn run_io_with_timeout<T: Send + 'static>(
     std::thread::spawn(move || {
         let _ = tx.send(f());
     });
-    rx.recv_timeout(std::time::Duration::from_millis(timeout_ms)).ok()
+    rx.recv_timeout(std::time::Duration::from_millis(timeout_ms))
+        .ok()
 }
 
 pub fn read_server_file(path: &str) -> Option<Vec<u8>> {
@@ -5254,8 +5293,7 @@ pub fn write_server_file(path: &str, data: &[u8]) -> bool {
     }
     let owned = p.to_path_buf();
     let data = data.to_vec();
-    run_io_with_timeout(3000, move || std::fs::write(owned, data).is_ok())
-        .unwrap_or(false)
+    run_io_with_timeout(3000, move || std::fs::write(owned, data).is_ok()).unwrap_or(false)
 }
 
 fn safe_sqlite_path(db: &str) -> Result<std::path::PathBuf, String> {
@@ -5346,14 +5384,13 @@ fn load_player_history() {
 }
 
 fn api_arg<'a>(args: &'a serde_json::Value, key: &str) -> Result<&'a serde_json::Value, String> {
-    args.get(key).ok_or_else(|| format!("missing argument: {key}"))
+    args.get(key)
+        .ok_or_else(|| format!("missing argument: {key}"))
 }
 
 fn api_uuid(args: &serde_json::Value, key: &str) -> Result<u128, String> {
     match api_arg(args, key)? {
-        serde_json::Value::String(s) => s
-            .parse::<u128>()
-            .map_err(|_| format!("invalid uuid: {s}")),
+        serde_json::Value::String(s) => s.parse::<u128>().map_err(|_| format!("invalid uuid: {s}")),
         serde_json::Value::Number(n) => n
             .as_u64()
             .map(u128::from)
@@ -5514,7 +5551,9 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         "get_player_inventory" => {
             let uuid = api_uuid(args, "uuid")?;
             Ok(match get_player_inventory(uuid) {
-                Some(inventory) => serde_json::to_value(inventory).unwrap_or(serde_json::Value::Null),
+                Some(inventory) => {
+                    serde_json::to_value(inventory).unwrap_or(serde_json::Value::Null)
+                }
                 None => serde_json::Value::Null,
             })
         }
@@ -5564,15 +5603,21 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         "get_online_players" => Ok(json!(get_online_player_names())),
         "get_known_names" => Ok(json!(get_known_names(api_uuid(args, "uuid")?))),
         "get_known_ips" => Ok(json!(get_known_ips(api_uuid(args, "uuid")?))),
-        "get_known_uuids_by_ip" => Ok(json!(get_known_uuids_by_ip(api_str(args, "ip")?)
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>())),
-        "get_known_uuids_by_name" => Ok(json!(get_known_uuids_by_name(api_str(args, "name")?)
-            .into_iter()
-            .map(|u| u.to_string())
-            .collect::<Vec<_>>())),
-        "find_known_uuid_by_name" => Ok(json!(find_known_uuid_by_name(api_str(args, "name")?).map(|u| u.to_string()))),
+        "get_known_uuids_by_ip" => Ok(json!(
+            get_known_uuids_by_ip(api_str(args, "ip")?)
+                .into_iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+        )),
+        "get_known_uuids_by_name" => Ok(json!(
+            get_known_uuids_by_name(api_str(args, "name")?)
+                .into_iter()
+                .map(|u| u.to_string())
+                .collect::<Vec<_>>()
+        )),
+        "find_known_uuid_by_name" => Ok(json!(
+            find_known_uuid_by_name(api_str(args, "name")?).map(|u| u.to_string())
+        )),
         "has_permission" => Ok(json!(has_permission(
             api_uuid(args, "uuid")?,
             api_str(args, "node")?
@@ -5582,37 +5627,73 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         "get_player_suffix" => Ok(json!(get_player_suffix(api_uuid(args, "uuid")?))),
         "get_player_groups" => Ok(json!(get_player_groups(api_uuid(args, "uuid")?))),
         "pdc_set" => {
-            pdc_set(api_str(args, "scope")?, api_str(args, "key")?, args.get("value").cloned().unwrap_or(serde_json::Value::Null));
+            pdc_set(
+                api_str(args, "scope")?,
+                api_str(args, "key")?,
+                args.get("value")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
             Ok(json!(true))
         }
-        "pdc_get" => Ok(pdc_get(api_str(args, "scope")?, api_str(args, "key")?).unwrap_or(serde_json::Value::Null)),
-        "pdc_delete" => Ok(json!(pdc_delete(api_str(args, "scope")?, api_str(args, "key")?))),
+        "pdc_get" => Ok(pdc_get(api_str(args, "scope")?, api_str(args, "key")?)
+            .unwrap_or(serde_json::Value::Null)),
+        "pdc_delete" => Ok(json!(pdc_delete(
+            api_str(args, "scope")?,
+            api_str(args, "key")?
+        ))),
         "pdc_keys" => Ok(json!(pdc_keys(api_str(args, "scope")?))),
         "economy_balance" => Ok(json!(economy_balance(api_uuid(args, "uuid")?))),
         "economy_set_balance" => {
             economy_set_balance(api_uuid(args, "uuid")?, api_f64(args, "amount")?);
             Ok(json!(true))
         }
-        "economy_deposit" => Ok(json!(economy_deposit(api_uuid(args, "uuid")?, api_f64(args, "amount")?))),
-        "economy_withdraw" => Ok(json!(economy_withdraw(api_uuid(args, "uuid")?, api_f64(args, "amount")?))),
-        "storage_get" => Ok(json!(crate::storage::storage_get(api_str(args, "plugin")?, api_str(args, "key")?))),
+        "economy_deposit" => Ok(json!(economy_deposit(
+            api_uuid(args, "uuid")?,
+            api_f64(args, "amount")?
+        ))),
+        "economy_withdraw" => Ok(json!(economy_withdraw(
+            api_uuid(args, "uuid")?,
+            api_f64(args, "amount")?
+        ))),
+        "storage_get" => Ok(json!(crate::storage::storage_get(
+            api_str(args, "plugin")?,
+            api_str(args, "key")?
+        ))),
         "storage_set" => {
-            crate::storage::storage_set(api_str(args, "plugin")?, api_str(args, "key")?, api_str(args, "value")?);
+            crate::storage::storage_set(
+                api_str(args, "plugin")?,
+                api_str(args, "key")?,
+                api_str(args, "value")?,
+            );
             Ok(json!(true))
         }
-        "storage_delete" => Ok(json!(crate::storage::storage_delete(api_str(args, "plugin")?, api_str(args, "key")?))),
-        "storage_keys" => Ok(json!(crate::storage::storage_keys(api_str(args, "plugin")?))),
-        "shared_get" => Ok(shared_get_str(api_str(args, "key")?).map(serde_json::Value::String).unwrap_or(serde_json::Value::Null)),
+        "storage_delete" => Ok(json!(crate::storage::storage_delete(
+            api_str(args, "plugin")?,
+            api_str(args, "key")?
+        ))),
+        "storage_keys" => Ok(json!(crate::storage::storage_keys(api_str(
+            args, "plugin"
+        )?))),
+        "shared_get" => Ok(shared_get_str(api_str(args, "key")?)
+            .map(serde_json::Value::String)
+            .unwrap_or(serde_json::Value::Null)),
         "shared_set" => {
             shared_set_str(api_str(args, "key")?, api_str(args, "value")?);
             Ok(json!(true))
         }
         "shared_delete" => Ok(json!(shared_delete(api_str(args, "key")?))),
         "create_custom_inventory" => {
-            create_custom_inventory(api_i64(args, "id")? as i32, api_i64(args, "size")? as usize, api_str(args, "title")?);
+            create_custom_inventory(
+                api_i64(args, "id")? as i32,
+                api_i64(args, "size")? as usize,
+                api_str(args, "title")?,
+            );
             Ok(json!(true))
         }
-        "remove_custom_inventory" => Ok(json!(remove_custom_inventory(api_i64(args, "id")? as i32))),
+        "remove_custom_inventory" => {
+            Ok(json!(remove_custom_inventory(api_i64(args, "id")? as i32)))
+        }
         "set_custom_inventory_slot" => {
             let item = match args.get("item") {
                 Some(serde_json::Value::Null) | None => None,
@@ -5621,19 +5702,35 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
                         .map_err(|e| format!("invalid item: {e}"))?,
                 ),
             };
-            set_custom_inventory_slot(api_i64(args, "id")? as i32, api_i64(args, "slot")? as usize, item);
+            set_custom_inventory_slot(
+                api_i64(args, "id")? as i32,
+                api_i64(args, "slot")? as usize,
+                item,
+            );
             Ok(json!(true))
         }
         "get_custom_inventory_slot" => {
-            let item = get_custom_inventory_slot(api_i64(args, "id")? as i32, api_i64(args, "slot")? as usize);
+            let item = get_custom_inventory_slot(
+                api_i64(args, "id")? as i32,
+                api_i64(args, "slot")? as usize,
+            );
             Ok(serde_json::to_value(item).unwrap_or(serde_json::Value::Null))
         }
         "open_custom_inventory" => {
-            open_custom_inventory(api_uuid(args, "uuid")?, api_i64(args, "id")? as i32, args.get("menu_type").and_then(|v| v.as_i64()).unwrap_or(0) as i32);
+            open_custom_inventory(
+                api_uuid(args, "uuid")?,
+                api_i64(args, "id")? as i32,
+                args.get("menu_type").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            );
             Ok(json!(true))
         }
         "set_custom_inventory_interactive" => {
-            set_custom_inventory_interactive(api_i64(args, "id")? as i32, args.get("interactive").and_then(|v| v.as_bool()).unwrap_or(false));
+            set_custom_inventory_interactive(
+                api_i64(args, "id")? as i32,
+                args.get("interactive")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+            );
             Ok(json!(true))
         }
         "register_custom_item" => {
@@ -5641,7 +5738,9 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
                 api_str(args, "name")?,
                 api_str(args, "base_item")?,
                 args.get("custom_name").and_then(|v| v.as_str()),
-                args.get("custom_model_data").and_then(|v| v.as_i64()).map(|v| v as i32),
+                args.get("custom_model_data")
+                    .and_then(|v| v.as_i64())
+                    .map(|v| v as i32),
             );
             Ok(json!(true))
         }
@@ -5658,7 +5757,11 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
             Ok(json!(true))
         }
         "set_custom_block_drops" => {
-            set_custom_block_drops(api_str(args, "name")?, api_str(args, "item")?, args.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as u32);
+            set_custom_block_drops(
+                api_str(args, "name")?,
+                api_str(args, "item")?,
+                args.get("count").and_then(|v| v.as_u64()).unwrap_or(1) as u32,
+            );
             Ok(json!(true))
         }
         "set_custom_entity_health" => {
@@ -5668,29 +5771,47 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         "set_death_keep" => {
             set_death_keep(
                 api_uuid(args, "uuid")?,
-                args.get("keep_inventory").and_then(|v| v.as_bool()).unwrap_or(false),
-                args.get("keep_level").and_then(|v| v.as_bool()).unwrap_or(false),
+                args.get("keep_inventory")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                args.get("keep_level")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             );
             Ok(json!(true))
         }
-        "load_offline_player_data" => Ok(load_offline_player_data(api_uuid(args, "uuid")?).unwrap_or(serde_json::Value::Null)),
-        "write_offline_player_data" => Ok(json!(write_offline_player_data(api_uuid(args, "uuid")?, api_str(args, "snbt")?))),
+        "load_offline_player_data" => Ok(
+            load_offline_player_data(api_uuid(args, "uuid")?).unwrap_or(serde_json::Value::Null)
+        ),
+        "write_offline_player_data" => Ok(json!(write_offline_player_data(
+            api_uuid(args, "uuid")?,
+            api_str(args, "snbt")?
+        ))),
         "read_server_file" => Ok(match read_server_file(api_str(args, "path")?) {
             Some(bytes) => json!(String::from_utf8_lossy(&bytes).into_owned()),
             None => serde_json::Value::Null,
         }),
-        "write_server_file" => Ok(json!(write_server_file(api_str(args, "path")?, api_str(args, "data")?.as_bytes()))),
+        "write_server_file" => Ok(json!(write_server_file(
+            api_str(args, "path")?,
+            api_str(args, "data")?.as_bytes()
+        ))),
         "list_worlds" => Ok(json!(list_worlds())),
         "schedule_later" => Ok(json!(schedule_later(
             api_str(args, "plugin")?,
             api_str(args, "callback")?,
-            args.get("delay_ticks").and_then(|v| v.as_u64()).unwrap_or(1),
+            args.get("delay_ticks")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1),
         ))),
         "schedule_timer" => Ok(json!(schedule_timer(
             api_str(args, "plugin")?,
             api_str(args, "callback")?,
-            args.get("delay_ticks").and_then(|v| v.as_u64()).unwrap_or(1),
-            args.get("period_ticks").and_then(|v| v.as_u64()).unwrap_or(1),
+            args.get("delay_ticks")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1),
+            args.get("period_ticks")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(1),
         ))),
         "schedule_async_later" => {
             schedule_async_later(
@@ -5700,7 +5821,9 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
             );
             Ok(json!(true))
         }
-        "cancel_task" => Ok(json!(cancel_task(args.get("id").and_then(|v| v.as_u64()).unwrap_or(0)))),
+        "cancel_task" => Ok(json!(cancel_task(
+            args.get("id").and_then(|v| v.as_u64()).unwrap_or(0)
+        ))),
         "get_menu_contents" => {
             let uuid = api_uuid(args, "uuid")?;
             Ok(match get_player_menu_contents(uuid) {
@@ -5720,8 +5843,10 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
                 None => serde_json::Value::Null,
             })
         }
-        "get_player_cursor" => Ok(serde_json::to_value(get_player_cursor(api_uuid(args, "uuid")?))
-            .unwrap_or(serde_json::Value::Null)),
+        "get_player_cursor" => Ok(
+            serde_json::to_value(get_player_cursor(api_uuid(args, "uuid")?))
+                .unwrap_or(serde_json::Value::Null),
+        ),
         "set_player_cursor" => {
             let item = match args.get("item") {
                 Some(serde_json::Value::Null) | None => None,
@@ -5730,10 +5855,12 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
                         .map_err(|e| format!("invalid item: {e}"))?,
                 ),
             };
-            crate::virtual_queue::push_action(quill_api::virtual_world::VirtualAction::SetPlayerCursor {
-                player_uuid: api_uuid(args, "uuid")?,
-                item,
-            });
+            crate::virtual_queue::push_action(
+                quill_api::virtual_world::VirtualAction::SetPlayerCursor {
+                    player_uuid: api_uuid(args, "uuid")?,
+                    item,
+                },
+            );
             Ok(json!(true))
         }
         "get_player_attribute" => Ok(get_player_attribute(
@@ -5743,11 +5870,13 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         .map(serde_json::Value::from)
         .unwrap_or(serde_json::Value::Null)),
         "set_player_attribute" => {
-            crate::virtual_queue::push_action(quill_api::virtual_world::VirtualAction::SetPlayerAttribute {
-                player_uuid: api_uuid(args, "uuid")?,
-                attribute: api_str(args, "attribute")?.to_string(),
-                value: api_f64(args, "value")?,
-            });
+            crate::virtual_queue::push_action(
+                quill_api::virtual_world::VirtualAction::SetPlayerAttribute {
+                    player_uuid: api_uuid(args, "uuid")?,
+                    attribute: api_str(args, "attribute")?.to_string(),
+                    value: api_f64(args, "value")?,
+                },
+            );
             Ok(json!(true))
         }
         "get_entity_attribute" => Ok(get_entity_attribute(
@@ -5757,11 +5886,13 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         .map(serde_json::Value::from)
         .unwrap_or(serde_json::Value::Null)),
         "set_entity_attribute" => {
-            crate::virtual_queue::push_action(quill_api::virtual_world::VirtualAction::SetEntityAttribute {
-                entity_id: api_i64(args, "id")? as i32,
-                attribute: api_str(args, "attribute")?.to_string(),
-                value: api_f64(args, "value")?,
-            });
+            crate::virtual_queue::push_action(
+                quill_api::virtual_world::VirtualAction::SetEntityAttribute {
+                    entity_id: api_i64(args, "id")? as i32,
+                    attribute: api_str(args, "attribute")?.to_string(),
+                    value: api_f64(args, "value")?,
+                },
+            );
             Ok(json!(true))
         }
         "sqlite_query" => sqlite_query(api_str(args, "db")?, api_str(args, "sql")?),
@@ -5781,7 +5912,9 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
             let id = crate::net::tcp_connect(
                 api_str(args, "host")?,
                 api_i64(args, "port")? as u16,
-                args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(5000),
+                args.get("timeout_ms")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(5000),
             )?;
             Ok(json!(id.to_string()))
         }
@@ -5800,7 +5933,10 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
         "tcp_recv" => {
             let id = api_i64(args, "id")? as u64;
             let max_len = args.get("max_len").and_then(|v| v.as_u64()).unwrap_or(4096) as usize;
-            let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(5000);
+            let timeout_ms = args
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(5000);
             Ok(json!(crate::net::tcp_recv(id, max_len, timeout_ms)?))
         }
         "tcp_close" => {
@@ -5808,15 +5944,15 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
             Ok(json!(crate::net::tcp_close(id)))
         }
         "tcp_listen" => {
-            let id = crate::net::tcp_listen(
-                api_str(args, "host")?,
-                api_i64(args, "port")? as u16,
-            )?;
+            let id = crate::net::tcp_listen(api_str(args, "host")?, api_i64(args, "port")? as u16)?;
             Ok(json!(id.to_string()))
         }
         "tcp_accept" => {
             let id = api_i64(args, "id")? as u64;
-            let timeout_ms = args.get("timeout_ms").and_then(|v| v.as_u64()).unwrap_or(5000);
+            let timeout_ms = args
+                .get("timeout_ms")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(5000);
             let conn = crate::net::tcp_accept(id, timeout_ms)?;
             Ok(json!(conn.to_string()))
         }
@@ -5847,9 +5983,7 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
                     object
                         .iter()
                         .filter_map(|(key, value)| {
-                            value
-                                .as_str()
-                                .map(|value| (key.clone(), value.to_string()))
+                            value.as_str().map(|value| (key.clone(), value.to_string()))
                         })
                         .collect()
                 })
@@ -5880,17 +6014,17 @@ pub fn api_call(op: &str, args: &serde_json::Value) -> Result<serde_json::Value,
             api_str(args, "op")?,
             args.get("args").cloned().unwrap_or(serde_json::Value::Null),
         ))),
-        "async_result" => Ok(
-            take_async_result(api_str(args, "plugin")?, api_str(args, "callback")?)
-                .unwrap_or(serde_json::Value::Null),
-        ),
-        "plugin_file_read" => Ok(match load_plugin_file(
+        "async_result" => Ok(take_async_result(
             api_str(args, "plugin")?,
-            api_str(args, "path")?,
-        ) {
-            Some(bytes) => json!(String::from_utf8_lossy(&bytes).into_owned()),
-            None => serde_json::Value::Null,
-        }),
+            api_str(args, "callback")?,
+        )
+        .unwrap_or(serde_json::Value::Null)),
+        "plugin_file_read" => Ok(
+            match load_plugin_file(api_str(args, "plugin")?, api_str(args, "path")?) {
+                Some(bytes) => json!(String::from_utf8_lossy(&bytes).into_owned()),
+                None => serde_json::Value::Null,
+            },
+        ),
         "plugin_file_write" => Ok(json!(save_plugin_file(
             api_str(args, "plugin")?,
             api_str(args, "path")?,
@@ -5931,10 +6065,10 @@ fn dispatch_raw_locked(manager: &mut PluginManager, name: &str, payload: &str) {
 
 pub fn on_raw_event(name: &str, payload: serde_json::Value) {
     let payload = payload.to_string();
-    if let Ok(mut manager) = global_manager().lock() {
-        if manager.plugin_count() > 0 {
-            dispatch_raw_locked(&mut manager, name, &payload);
-        }
+    if let Ok(mut manager) = global_manager().lock()
+        && manager.plugin_count() > 0
+    {
+        dispatch_raw_locked(&mut manager, name, &payload);
     }
 }
 
@@ -6085,7 +6219,11 @@ pub fn register_custom_entity_instance(entity_id: i32, name: &str) {
 pub fn on_custom_block_tick(world_name: &str) {
     let positions: Vec<([i32; 3], String)> = custom_block_positions()
         .read()
-        .map(|map| map.iter().map(|((x, y, z), name)| ([*x, *y, *z], name.clone())).collect())
+        .map(|map| {
+            map.iter()
+                .map(|((x, y, z), name)| ([*x, *y, *z], name.clone()))
+                .collect()
+        })
         .unwrap_or_default();
     if positions.is_empty() {
         return;
@@ -6167,10 +6305,12 @@ fn safe_schematic_path(name_or_path: &str) -> Option<std::path::PathBuf> {
         return None;
     }
     let p = std::path::Path::new(name_or_path);
-    if p.components().count() == 1 {
-        Some(std::path::PathBuf::from("plugins").join("schematics").join(p))
-    } else if !p.is_absolute() {
-        Some(std::path::PathBuf::from("plugins").join("schematics").join(p))
+    if p.components().count() == 1 || !p.is_absolute() {
+        Some(
+            std::path::PathBuf::from("plugins")
+                .join("schematics")
+                .join(p),
+        )
     } else {
         None
     }
@@ -6369,11 +6509,10 @@ fn pdc_store() -> &'static RwLock<HashMap<String, serde_json::Map<String, serde_
 }
 
 fn persist_pdc() {
-    let snapshot: HashMap<String, serde_json::Map<String, serde_json::Value>> =
-        pdc_store()
-            .read()
-            .map(|map| map.clone())
-            .unwrap_or_default();
+    let snapshot: HashMap<String, serde_json::Map<String, serde_json::Value>> = pdc_store()
+        .read()
+        .map(|map| map.clone())
+        .unwrap_or_default();
     if let Ok(text) = serde_json::to_string(&snapshot) {
         let dir = std::path::Path::new("plugins");
         let _ = std::fs::create_dir_all(dir);
@@ -6398,18 +6537,15 @@ fn load_pdc() {
 
 pub fn pdc_set(scope: &str, key: &str, value: serde_json::Value) {
     if let Ok(mut map) = pdc_store().write() {
-        map.entry(scope.to_string()).or_default().insert(key.to_string(), value);
+        map.entry(scope.to_string())
+            .or_default()
+            .insert(key.to_string(), value);
     }
     persist_pdc();
 }
 
 pub fn pdc_get(scope: &str, key: &str) -> Option<serde_json::Value> {
-    pdc_store()
-        .read()
-        .ok()?
-        .get(scope)?
-        .get(key)
-        .cloned()
+    pdc_store().read().ok()?.get(scope)?.get(key).cloned()
 }
 
 pub fn pdc_delete(scope: &str, key: &str) -> bool {
@@ -6484,12 +6620,11 @@ pub fn remove_custom_inventory(id: i32) -> bool {
 }
 
 pub fn set_custom_inventory_slot(id: i32, slot: usize, item: Option<quill_api::item::ItemStack>) {
-    if let Ok(mut map) = custom_inventories().write() {
-        if let Some(inv) = map.get_mut(&id)
-            && slot < inv.slots.len()
-        {
-            inv.slots[slot] = item;
-        }
+    if let Ok(mut map) = custom_inventories().write()
+        && let Some(inv) = map.get_mut(&id)
+        && slot < inv.slots.len()
+    {
+        inv.slots[slot] = item;
     }
 }
 
@@ -6554,7 +6689,8 @@ pub fn economy_withdraw(uuid: u128, amount: f64) -> Option<f64> {
 }
 
 static ASYNC_CALLBACKS: OnceLock<Mutex<Vec<(String, String)>>> = OnceLock::new();
-static ASYNC_HTTP_RESULTS: OnceLock<Mutex<HashMap<(String, String), serde_json::Value>>> = OnceLock::new();
+static ASYNC_HTTP_RESULTS: OnceLock<Mutex<HashMap<(String, String), serde_json::Value>>> =
+    OnceLock::new();
 
 fn async_http_results() -> &'static Mutex<HashMap<(String, String), serde_json::Value>> {
     ASYNC_HTTP_RESULTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -6654,12 +6790,7 @@ pub fn take_async_result(plugin_name: &str, callback: &str) -> Option<serde_json
     take_http_result(plugin_name, callback)
 }
 
-pub fn call_async(
-    plugin_name: &str,
-    callback: &str,
-    op: &str,
-    args: serde_json::Value,
-) -> bool {
+pub fn call_async(plugin_name: &str, callback: &str, op: &str, args: serde_json::Value) -> bool {
     let key = (plugin_name.to_string(), callback.to_string());
     let plugin = plugin_name.to_string();
     let callback = callback.to_string();
@@ -6716,7 +6847,11 @@ fn inter_plugin_queue() -> &'static Mutex<Vec<InterPluginRequest>> {
 
 fn calling_plugin(args: &serde_json::Value) -> Result<String, String> {
     crate::virtual_queue::current_plugin_name()
-        .or_else(|| args.get("plugin").and_then(|value| value.as_str()).map(str::to_string))
+        .or_else(|| {
+            args.get("plugin")
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        })
         .filter(|name| !name.is_empty())
         .ok_or_else(|| "no calling plugin (call from a plugin callback)".to_string())
 }
@@ -6729,7 +6864,9 @@ pub fn register_service(args: &serde_json::Value) -> Result<(), String> {
         .and_then(|value| value.as_str())
         .unwrap_or("0.1.0")
         .to_string();
-    let mut map = services().write().map_err(|_| "service lock poisoned".to_string())?;
+    let mut map = services()
+        .write()
+        .map_err(|_| "service lock poisoned".to_string())?;
     if let Some(existing) = map.get(&name)
         && existing.plugin != plugin
     {
@@ -6745,7 +6882,9 @@ pub fn register_service(args: &serde_json::Value) -> Result<(), String> {
 pub fn unregister_service(args: &serde_json::Value) -> Result<bool, String> {
     let plugin = calling_plugin(args)?;
     let name = api_str(args, "name")?.to_string();
-    let mut map = services().write().map_err(|_| "service lock poisoned".to_string())?;
+    let mut map = services()
+        .write()
+        .map_err(|_| "service lock poisoned".to_string())?;
     match map.get(&name) {
         Some(info) if info.plugin == plugin => {
             map.remove(&name);
@@ -6776,7 +6915,10 @@ pub fn list_services() -> Vec<serde_json::Value> {
 pub fn fire_event(args: &serde_json::Value) -> Result<bool, String> {
     let from = calling_plugin(args)?;
     let name = api_str(args, "name")?.to_string();
-    let payload = args.get("payload").cloned().unwrap_or(serde_json::Value::Null);
+    let payload = args
+        .get("payload")
+        .cloned()
+        .unwrap_or(serde_json::Value::Null);
     let callback = args
         .get("callback")
         .and_then(|value| value.as_str())
@@ -6962,7 +7104,10 @@ mod priority_and_shared_tests {
     #[test]
     fn test_pdc_and_economy_roundtrip() {
         pdc_set("test_scope", "k", serde_json::json!({"a": 1}));
-        assert_eq!(pdc_get("test_scope", "k"), Some(serde_json::json!({"a": 1})));
+        assert_eq!(
+            pdc_get("test_scope", "k"),
+            Some(serde_json::json!({"a": 1}))
+        );
         assert!(pdc_delete("test_scope", "k"));
         assert_eq!(pdc_get("test_scope", "k"), None);
         economy_set_balance(999, 10.0);
@@ -7002,7 +7147,8 @@ mod legacy_priority_tests_placeholder {
                     shared_set_str(format!("prefix:{}", event.player.name), "[VIP]");
                     let pfx = shared_get_str(&format!("prefix:{}", event.player.name))
                         .unwrap_or_default();
-                    event.formatted = Some(format!("{pfx} {}: {}", event.player.name, event.message));
+                    event.formatted =
+                        Some(format!("{pfx} {}: {}", event.player.name, event.message));
                 }
                 "append_suffix" => {
                     let prev = event
@@ -7151,7 +7297,10 @@ mod typed_command_and_inventory_tests {
 
         fn on_inventory_click(&mut self, _event: &mut InventoryClickEvent) {
             let mut ctx = active_event_context().lock().unwrap();
-            ctx.set_str("cursor", serde_json::to_string(&ItemStack::new(1, 2)).unwrap());
+            ctx.set_str(
+                "cursor",
+                serde_json::to_string(&ItemStack::new(1, 2)).unwrap(),
+            );
             ctx.set_str("current_item", "");
         }
     }
@@ -7173,12 +7322,8 @@ mod typed_command_and_inventory_tests {
             CommandArgValue::BlockPos(quill_api::types::BlockPos::new(10, 65, 3))
         );
         assert!(parse_command_args(&sender, &[CommandArg::Integer], &["x"]).is_err());
-        assert!(
-            parse_command_args(&sender, &[CommandArg::BlockPos], &["1", "2"]).is_err()
-        );
-        assert!(
-            parse_command_args(&sender, &[CommandArg::Integer], &["1", "2"]).is_err()
-        );
+        assert!(parse_command_args(&sender, &[CommandArg::BlockPos], &["1", "2"]).is_err());
+        assert!(parse_command_args(&sender, &[CommandArg::Integer], &["1", "2"]).is_err());
     }
 
     #[test]
@@ -7196,7 +7341,10 @@ mod typed_command_and_inventory_tests {
             cancelled: false,
         };
         manager.dispatch_inventory_click(&mut event);
-        assert_eq!(event.cursor.as_ref().map(|i| (i.item_id, i.count)), Some((1, 2)));
+        assert_eq!(
+            event.cursor.as_ref().map(|i| (i.item_id, i.count)),
+            Some((1, 2))
+        );
         assert_eq!(event.current_item, None);
         assert!(!event.cancelled);
     }

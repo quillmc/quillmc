@@ -12,7 +12,10 @@ pub struct ChunkBuffer {
 impl Default for ChunkBuffer {
     fn default() -> Self {
         Self {
-            blocks: vec![0u32; 16 * 384 * 16].into_boxed_slice().try_into().unwrap(),
+            blocks: vec![0u32; 16 * 384 * 16]
+                .into_boxed_slice()
+                .try_into()
+                .unwrap(),
         }
     }
 }
@@ -95,7 +98,10 @@ impl WorldManager {
     }
 
     pub fn register_generator(&self, name: impl Into<String>, generator: Arc<dyn ChunkGenerator>) {
-        self.generators.write().unwrap().insert(name.into(), generator);
+        self.generators
+            .write()
+            .unwrap()
+            .insert(name.into(), generator);
     }
 
     pub fn get_generator(&self, name: &str) -> Option<Arc<dyn ChunkGenerator>> {

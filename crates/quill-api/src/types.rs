@@ -70,7 +70,11 @@ impl Location {
     }
 
     pub fn block_pos(&self) -> BlockPos {
-        BlockPos::new(self.x.floor() as i32, self.y.floor() as i32, self.z.floor() as i32)
+        BlockPos::new(
+            self.x.floor() as i32,
+            self.y.floor() as i32,
+            self.z.floor() as i32,
+        )
     }
 }
 

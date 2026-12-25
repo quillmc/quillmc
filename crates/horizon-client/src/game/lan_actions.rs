@@ -2186,10 +2186,8 @@ impl Game<'_> {
                         };
                         if cancel {
                             let state = self.world.block(pos[0], pos[1], pos[2]).0 as i32;
-                            host.hub.send_to(
-                                conn,
-                                &C::BlockUpdate(play::BlockUpdate { pos, state }),
-                            );
+                            host.hub
+                                .send_to(conn, &C::BlockUpdate(play::BlockUpdate { pos, state }));
                             return;
                         }
                     }
@@ -2501,20 +2499,32 @@ impl Game<'_> {
                 if let Some(guest) = host.hub.guest(conn) {
                     let state = self.world.block(p.pos[0], p.pos[1], p.pos[2]).0 as i32;
                     quill_runtime::set_block_cache(p.pos[0], p.pos[1], p.pos[2], state);
-                    if let Some(horizon_client::containers::BlockEntity::Chest(items)) =
-                        self.world.block_entities.get(&(p.pos[0], p.pos[1], p.pos[2]))
+                    if let Some(horizon_client::containers::BlockEntity::Chest(items)) = self
+                        .world
+                        .block_entities
+                        .get(&(p.pos[0], p.pos[1], p.pos[2]))
                     {
                         let slots = items
                             .iter()
                             .map(|s| {
                                 s.as_ref()
-                                    .map(|st| (self.pack.item_renderer.item_id(&st.item), st.count as i32))
+                                    .map(|st| {
+                                        (self.pack.item_renderer.item_id(&st.item), st.count as i32)
+                                    })
                                     .unwrap_or((0, 0))
                             })
                             .collect();
-                        quill_runtime::set_block_container_cache(p.pos[0], p.pos[1], p.pos[2], slots);
+                        quill_runtime::set_block_container_cache(
+                            p.pos[0], p.pos[1], p.pos[2], slots,
+                        );
                     }
-                    if quill_runtime::on_block_place(guest.uuid, &guest.name, p.pos[0], p.pos[1], p.pos[2]) {
+                    if quill_runtime::on_block_place(
+                        guest.uuid,
+                        &guest.name,
+                        p.pos[0],
+                        p.pos[1],
+                        p.pos[2],
+                    ) {
                         let state = self.world.block(p.pos[0], p.pos[1], p.pos[2]).0 as i32;
                         host.hub.send_to(
                             conn,
@@ -3645,7 +3655,11 @@ impl Game<'_> {
         // The mods hear every command first, and may stop it.
         let mut canceled = false;
         let mut replies = Vec::new();
-        if let Some((uuid, name, perm)) = host.hub.guest(conn).map(|g| (g.uuid, g.name.clone(), g.permission)) {
+        if let Some((uuid, name, perm)) = host
+            .hub
+            .guest(conn)
+            .map(|g| (g.uuid, g.name.clone(), g.permission))
+        {
             if perm >= 2 {
                 quill_runtime::set_player_op_transient(uuid, &name, true);
             }
@@ -3985,15 +3999,15 @@ impl Game<'_> {
         );
         if !command.contains(' ') {
             let mut b = horizon_client::command::SuggestionsBuilder::new(command, 0);
-            b.suggest_matching(quill_runtime::registered_command_names_for(Some(player_uuid)).iter().map(String::as_str));
+            b.suggest_matching(
+                quill_runtime::registered_command_names_for(Some(player_uuid))
+                    .iter()
+                    .map(String::as_str),
+            );
             suggestions.extend(b.out);
         }
-        let quill_completions = quill_runtime::tab_complete(
-            player_uuid,
-            &player_name,
-            label,
-            &arguments,
-        );
+        let quill_completions =
+            quill_runtime::tab_complete(player_uuid, &player_name, label, &arguments);
         if !quill_completions.is_empty() {
             let last_arg = arguments.last().map(|s| s.as_str()).unwrap_or("");
             start = command.len() - last_arg.len();
@@ -4630,10 +4644,8 @@ impl Game<'_> {
             // killer's awardKillScore, then the `deaths` statistic and the two
             // timers it resets.
             self.as_guest(host, conn, |game| {
-                if !quill_keep_inventory {
-                    if let Some(eyes) = drops {
-                        game.drop_inventory(eyes, (uuid, id));
-                    }
+                if !quill_keep_inventory && let Some(eyes) = drops {
+                    game.drop_inventory(eyes, (uuid, id));
                 }
                 game.score_player_died();
                 if let Some(kind) = &killer {
@@ -5692,10 +5704,8 @@ impl Game<'_> {
                 held,
             );
             if cancelled {
-                host.hub.send_to(
-                    conn,
-                    &C::BlockUpdate(play::BlockUpdate { pos, state }),
-                );
+                host.hub
+                    .send_to(conn, &C::BlockUpdate(play::BlockUpdate { pos, state }));
                 self.guest_crack_gone(host, conn, pos);
                 return;
             }

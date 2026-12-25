@@ -356,51 +356,52 @@ impl Component {
             // Check for gradient tag: <gradient:#start:#end>text</gradient>
             if let Some(stripped) = tag.strip_prefix("gradient:") {
                 let parts: Vec<&str> = stripped.split(':').collect();
-                if parts.len() == 2 {
-                    if let (Some(c1), Some(c2)) = (TextColor::from_hex(parts[0]), TextColor::from_hex(parts[1])) {
-                        if !current_text.is_empty() {
-                            component.push_span(std::mem::take(&mut current_text), style.clone());
-                        }
-
-                        // Collect content until </gradient>
-                        let mut gradient_content = String::new();
-                        while let Some(gc) = chars.next() {
-                            if gc == '<' {
-                                let mut close_tag = String::new();
-                                while let Some(&gt) = chars.peek() {
-                                    chars.next();
-                                    if gt == '>' {
-                                        break;
-                                    }
-                                    close_tag.push(gt);
-                                }
-                                if close_tag == "/gradient" {
-                                    break;
-                                } else {
-                                    gradient_content.push('<');
-                                    gradient_content.push_str(&close_tag);
-                                    gradient_content.push('>');
-                                }
-                            } else {
-                                gradient_content.push(gc);
-                            }
-                        }
-
-                        let total_chars = gradient_content.chars().count();
-                        if total_chars > 0 {
-                            for (idx, ch) in gradient_content.chars().enumerate() {
-                                let t = if total_chars <= 1 {
-                                    0.0
-                                } else {
-                                    idx as f32 / (total_chars - 1) as f32
-                                };
-                                let mut grad_style = style.clone();
-                                grad_style.color = Some(c1.lerp(&c2, t));
-                                component.push_span(ch.to_string(), grad_style);
-                            }
-                        }
-                        continue;
+                if parts.len() == 2
+                    && let (Some(c1), Some(c2)) =
+                        (TextColor::from_hex(parts[0]), TextColor::from_hex(parts[1]))
+                {
+                    if !current_text.is_empty() {
+                        component.push_span(std::mem::take(&mut current_text), style.clone());
                     }
+
+                    // Collect content until </gradient>
+                    let mut gradient_content = String::new();
+                    while let Some(gc) = chars.next() {
+                        if gc == '<' {
+                            let mut close_tag = String::new();
+                            while let Some(&gt) = chars.peek() {
+                                chars.next();
+                                if gt == '>' {
+                                    break;
+                                }
+                                close_tag.push(gt);
+                            }
+                            if close_tag == "/gradient" {
+                                break;
+                            } else {
+                                gradient_content.push('<');
+                                gradient_content.push_str(&close_tag);
+                                gradient_content.push('>');
+                            }
+                        } else {
+                            gradient_content.push(gc);
+                        }
+                    }
+
+                    let total_chars = gradient_content.chars().count();
+                    if total_chars > 0 {
+                        for (idx, ch) in gradient_content.chars().enumerate() {
+                            let t = if total_chars <= 1 {
+                                0.0
+                            } else {
+                                idx as f32 / (total_chars - 1) as f32
+                            };
+                            let mut grad_style = style.clone();
+                            grad_style.color = Some(c1.lerp(&c2, t));
+                            component.push_span(ch.to_string(), grad_style);
+                        }
+                    }
+                    continue;
                 }
             }
 
@@ -435,25 +436,25 @@ impl Component {
             }
 
             // Check for click action: <click:action:value>
-            if let Some(click_content) = tag.strip_prefix("click:") {
-                if let Some((action, val)) = click_content.split_once(':') {
-                    let val = val.trim_matches('\'').trim_matches('"');
-                    let act = match action {
-                        "open_url" | "url" => Some(ClickAction::OpenUrl(val.to_string())),
-                        "run_command" | "run" => Some(ClickAction::RunCommand(val.to_string())),
-                        "suggest_command" | "suggest" => {
-                            Some(ClickAction::SuggestCommand(val.to_string()))
-                        }
-                        "copy_to_clipboard" | "copy" => {
-                            Some(ClickAction::CopyToClipboard(val.to_string()))
-                        }
-                        _ => None,
-                    };
-                    if let Some(act) = act {
-                        style_stack.push(style.clone());
-                        style.click_event = Some(act);
-                        continue;
+            if let Some(click_content) = tag.strip_prefix("click:")
+                && let Some((action, val)) = click_content.split_once(':')
+            {
+                let val = val.trim_matches('\'').trim_matches('"');
+                let act = match action {
+                    "open_url" | "url" => Some(ClickAction::OpenUrl(val.to_string())),
+                    "run_command" | "run" => Some(ClickAction::RunCommand(val.to_string())),
+                    "suggest_command" | "suggest" => {
+                        Some(ClickAction::SuggestCommand(val.to_string()))
                     }
+                    "copy_to_clipboard" | "copy" => {
+                        Some(ClickAction::CopyToClipboard(val.to_string()))
+                    }
+                    _ => None,
+                };
+                if let Some(act) = act {
+                    style_stack.push(style.clone());
+                    style.click_event = Some(act);
+                    continue;
                 }
             }
 
@@ -463,7 +464,10 @@ impl Component {
                     .strip_prefix("show_text:")
                     .unwrap_or(hover_content);
                 let val = val.trim_matches('\'').trim_matches('"');
-                let unescaped = val.replace("\\n", "\n").replace("<newline>", "\n").replace("<br>", "\n");
+                let unescaped = val
+                    .replace("\\n", "\n")
+                    .replace("<newline>", "\n")
+                    .replace("<br>", "\n");
                 style_stack.push(style.clone());
                 style.hover_text = Some(unescaped);
                 continue;
@@ -487,22 +491,70 @@ impl Component {
                     style = TextStyle::default();
                     style_stack.clear();
                 }
-                "black" => { style_stack.push(style.clone()); style.color = Some(TextColor::BLACK); }
-                "dark_blue" => { style_stack.push(style.clone()); style.color = Some(TextColor::DARK_BLUE); }
-                "dark_green" => { style_stack.push(style.clone()); style.color = Some(TextColor::DARK_GREEN); }
-                "dark_aqua" => { style_stack.push(style.clone()); style.color = Some(TextColor::DARK_AQUA); }
-                "dark_red" => { style_stack.push(style.clone()); style.color = Some(TextColor::DARK_RED); }
-                "dark_purple" => { style_stack.push(style.clone()); style.color = Some(TextColor::DARK_PURPLE); }
-                "gold" => { style_stack.push(style.clone()); style.color = Some(TextColor::GOLD); }
-                "gray" => { style_stack.push(style.clone()); style.color = Some(TextColor::GRAY); }
-                "dark_gray" => { style_stack.push(style.clone()); style.color = Some(TextColor::DARK_GRAY); }
-                "blue" => { style_stack.push(style.clone()); style.color = Some(TextColor::BLUE); }
-                "green" => { style_stack.push(style.clone()); style.color = Some(TextColor::GREEN); }
-                "aqua" => { style_stack.push(style.clone()); style.color = Some(TextColor::AQUA); }
-                "red" => { style_stack.push(style.clone()); style.color = Some(TextColor::RED); }
-                "light_purple" => { style_stack.push(style.clone()); style.color = Some(TextColor::LIGHT_PURPLE); }
-                "yellow" => { style_stack.push(style.clone()); style.color = Some(TextColor::YELLOW); }
-                "white" => { style_stack.push(style.clone()); style.color = Some(TextColor::WHITE); }
+                "black" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::BLACK);
+                }
+                "dark_blue" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::DARK_BLUE);
+                }
+                "dark_green" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::DARK_GREEN);
+                }
+                "dark_aqua" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::DARK_AQUA);
+                }
+                "dark_red" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::DARK_RED);
+                }
+                "dark_purple" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::DARK_PURPLE);
+                }
+                "gold" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::GOLD);
+                }
+                "gray" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::GRAY);
+                }
+                "dark_gray" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::DARK_GRAY);
+                }
+                "blue" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::BLUE);
+                }
+                "green" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::GREEN);
+                }
+                "aqua" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::AQUA);
+                }
+                "red" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::RED);
+                }
+                "light_purple" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::LIGHT_PURPLE);
+                }
+                "yellow" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::YELLOW);
+                }
+                "white" => {
+                    style_stack.push(style.clone());
+                    style.color = Some(TextColor::WHITE);
+                }
                 "newline" | "br" => {
                     current_text.push('\n');
                 }
@@ -539,12 +591,12 @@ impl Component {
                 chars.next(); // consume '#'
                 let mut hex_str = String::new();
                 for _ in 0..6 {
-                    if let Some(&h) = chars.peek() {
-                        if h.is_ascii_hexdigit() {
-                            hex_str.push(h);
-                            chars.next();
-                            continue;
-                        }
+                    if let Some(&h) = chars.peek()
+                        && h.is_ascii_hexdigit()
+                    {
+                        hex_str.push(h);
+                        chars.next();
+                        continue;
                     }
                     break;
                 }
@@ -578,7 +630,9 @@ impl Component {
                 style.reset_decorations();
             } else {
                 let code_lower = code.to_ascii_lowercase();
-                if matches!(code_lower, 'l' | 'o' | 'n' | 'm' | 'k' | 'r') && !current_text.is_empty() {
+                if matches!(code_lower, 'l' | 'o' | 'n' | 'm' | 'k' | 'r')
+                    && !current_text.is_empty()
+                {
                     component.push_span(std::mem::take(&mut current_text), style.clone());
                 }
                 match code_lower {
@@ -630,8 +684,12 @@ impl Component {
                 let (action, key, val) = match click {
                     ClickAction::OpenUrl(url) => ("open_url", "url", url.as_str()),
                     ClickAction::RunCommand(cmd) => ("run_command", "command", cmd.as_str()),
-                    ClickAction::SuggestCommand(cmd) => ("suggest_command", "command", cmd.as_str()),
-                    ClickAction::CopyToClipboard(val) => ("copy_to_clipboard", "value", val.as_str()),
+                    ClickAction::SuggestCommand(cmd) => {
+                        ("suggest_command", "command", cmd.as_str())
+                    }
+                    ClickAction::CopyToClipboard(val) => {
+                        ("copy_to_clipboard", "value", val.as_str())
+                    }
                 };
                 let event_json = serde_json::json!({
                     "action": action,
@@ -785,7 +843,9 @@ mod tests {
 
     #[test]
     fn test_click_and_hover() {
-        let comp = Component::from_mini_message("<click:run_command:/help><hover:show_text:'Click for help'>Help</hover></click>");
+        let comp = Component::from_mini_message(
+            "<click:run_command:/help><hover:show_text:'Click for help'>Help</hover></click>",
+        );
         assert_eq!(comp.spans.len(), 1);
         assert_eq!(comp.spans[0].text, "Help");
         assert_eq!(
@@ -805,7 +865,9 @@ mod tests {
 
     #[test]
     fn test_hover_with_nested_tags() {
-        let comp = Component::from_mini_message(r#"<hover:show_text:"<white>Indok: <red>asd\n<gray>Idő: 1h">lenémította</hover>"#);
+        let comp = Component::from_mini_message(
+            r#"<hover:show_text:"<white>Indok: <red>asd\n<gray>Idő: 1h">lenémította</hover>"#,
+        );
         assert_eq!(comp.spans.len(), 1);
         assert_eq!(comp.spans[0].text, "lenémította");
         assert_eq!(
@@ -833,6 +895,9 @@ mod tests {
         assert_eq!(comp.spans[2].text, " Tom & Jerry ");
 
         assert_eq!(comp.spans[3].text, "Hex");
-        assert_eq!(comp.spans[3].style.color, Some(TextColor::rgb(0x11, 0x22, 0x33)));
+        assert_eq!(
+            comp.spans[3].style.color,
+            Some(TextColor::rgb(0x11, 0x22, 0x33))
+        );
     }
 }

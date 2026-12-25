@@ -272,7 +272,7 @@ impl World {
         region.game_time = self.game_time;
         region.day_time = self.day_time;
         region.end_clock = self.end_clock;
-        region.weather = self.weather.clone();
+        region.weather = self.weather;
         if self.block_log.is_some() {
             region.block_log = Some(Vec::new());
         }
@@ -749,7 +749,9 @@ mod tests {
                 world.chunks.insert((x, z), Arc::new(Chunk::empty(x, z)));
             }
         }
-        world.chunks.insert((10, 10), Arc::new(Chunk::empty(10, 10)));
+        world
+            .chunks
+            .insert((10, 10), Arc::new(Chunk::empty(10, 10)));
         world.block_log = Some(Vec::new());
         let rev_before = world.chunks.membership_revision();
 

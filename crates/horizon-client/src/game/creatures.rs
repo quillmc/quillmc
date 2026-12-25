@@ -746,7 +746,12 @@ impl Game<'_> {
     /// body — 49 to 52 are the four armour slots, which only a player's own
     /// pieces reach). A fire hit leaves a fire-resistant piece alone
     /// (`ItemStack.canBeHurtBy`).
-    pub(super) fn hurt_mob_armor(&mut self, id: u32, damage: f32, kind: horizon_client::mobs::DamageKind) {
+    pub(super) fn hurt_mob_armor(
+        &mut self,
+        id: u32,
+        damage: f32,
+        kind: horizon_client::mobs::DamageKind,
+    ) {
         use horizon_world::player_inventory::EquipmentSlot;
         if damage <= 0.0 {
             return;

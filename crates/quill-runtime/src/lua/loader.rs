@@ -4,8 +4,8 @@ use super::instance::LuaPluginInstance;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::SystemTime;
 
@@ -20,7 +20,9 @@ pub fn load_scripts_from_dir(dir: impl AsRef<Path>) -> Vec<LuaPluginInstance> {
     if let Ok(entries) = fs::read_dir(path) {
         for entry in entries.flatten() {
             let entry_path = entry.path();
-            if entry_path.is_file() && entry_path.extension().and_then(|s| s.to_str()) == Some("lua") {
+            if entry_path.is_file()
+                && entry_path.extension().and_then(|s| s.to_str()) == Some("lua")
+            {
                 let name = entry_path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -53,16 +55,22 @@ pub fn load_scripts_from_dir(dir: impl AsRef<Path>) -> Vec<LuaPluginInstance> {
                     None
                 };
 
-                if let Some(main_file) = entry_file {
-                    if let Ok(content) = fs::read_to_string(&main_file) {
-                        match LuaPluginInstance::from_source_with_dir(&dir_name, &content, Some(&entry_path)) {
-                            Ok(inst) => {
-                                log::info!("Loaded directory-based Lua script plugin: {dir_name}");
-                                instances.push(inst);
-                            }
-                            Err(e) => {
-                                log::error!("Failed to load directory-based Lua script {dir_name}: {e}");
-                            }
+                if let Some(main_file) = entry_file
+                    && let Ok(content) = fs::read_to_string(&main_file)
+                {
+                    match LuaPluginInstance::from_source_with_dir(
+                        &dir_name,
+                        &content,
+                        Some(&entry_path),
+                    ) {
+                        Ok(inst) => {
+                            log::info!("Loaded directory-based Lua script plugin: {dir_name}");
+                            instances.push(inst);
+                        }
+                        Err(e) => {
+                            log::error!(
+                                "Failed to load directory-based Lua script {dir_name}: {e}"
+                            );
                         }
                     }
                 }
@@ -101,28 +109,28 @@ pub fn start_hot_reload_watcher(dir: impl Into<PathBuf>, poll_interval_ms: u64) 
                 for entry in entries.flatten() {
                     let path = entry.path();
                     if path.is_file() && path.extension().and_then(|s| s.to_str()) == Some("lua") {
-                        if let Ok(meta) = fs::metadata(&path) {
-                            if let Ok(mtime) = meta.modified() {
-                                let changed = match last_mtimes.get(&path) {
-                                    Some(&prev) => mtime > prev,
-                                    None => true,
-                                };
+                        if let Ok(meta) = fs::metadata(&path)
+                            && let Ok(mtime) = meta.modified()
+                        {
+                            let changed = match last_mtimes.get(&path) {
+                                Some(&prev) => mtime > prev,
+                                None => true,
+                            };
 
-                                if changed {
-                                    last_mtimes.insert(path.clone(), mtime);
-                                    let name = path
-                                        .file_stem()
-                                        .and_then(|s| s.to_str())
-                                        .unwrap_or("unknown_script")
-                                        .to_string();
+                            if changed {
+                                last_mtimes.insert(path.clone(), mtime);
+                                let name = path
+                                    .file_stem()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("unknown_script")
+                                    .to_string();
 
-                                    if let Ok(content) = fs::read_to_string(&path) {
-                                        if let Ok(inst) = LuaPluginInstance::from_source(&name, &content) {
-                                            if let Ok(mut mgr) = crate::manager::global_manager().lock() {
-                                                mgr.reload_plugin(Box::new(inst));
-                                            }
-                                        }
-                                    }
+                                if let Ok(content) = fs::read_to_string(&path)
+                                    && let Ok(inst) =
+                                        LuaPluginInstance::from_source(&name, &content)
+                                    && let Ok(mut mgr) = crate::manager::global_manager().lock()
+                                {
+                                    mgr.reload_plugin(Box::new(inst));
                                 }
                             }
                         }
@@ -147,28 +155,30 @@ pub fn start_hot_reload_watcher(dir: impl Into<PathBuf>, poll_interval_ms: u64) 
                             let mut any_changed = false;
 
                             for f in files {
-                                if let Ok(meta) = fs::metadata(&f) {
-                                    if let Ok(mtime) = meta.modified() {
-                                        let changed = match last_mtimes.get(&f) {
-                                            Some(&prev) => mtime > prev,
-                                            None => true,
-                                        };
-                                        if changed {
-                                            last_mtimes.insert(f, mtime);
-                                            any_changed = true;
-                                        }
+                                if let Ok(meta) = fs::metadata(&f)
+                                    && let Ok(mtime) = meta.modified()
+                                {
+                                    let changed = match last_mtimes.get(&f) {
+                                        Some(&prev) => mtime > prev,
+                                        None => true,
+                                    };
+                                    if changed {
+                                        last_mtimes.insert(f, mtime);
+                                        any_changed = true;
                                     }
                                 }
                             }
 
-                            if any_changed {
-                                if let Ok(content) = fs::read_to_string(&main_file) {
-                                    if let Ok(inst) = LuaPluginInstance::from_source_with_dir(&dir_name, &content, Some(&path)) {
-                                        if let Ok(mut mgr) = crate::manager::global_manager().lock() {
-                                            mgr.reload_plugin(Box::new(inst));
-                                        }
-                                    }
-                                }
+                            if any_changed
+                                && let Ok(content) = fs::read_to_string(&main_file)
+                                && let Ok(inst) = LuaPluginInstance::from_source_with_dir(
+                                    &dir_name,
+                                    &content,
+                                    Some(&path),
+                                )
+                                && let Ok(mut mgr) = crate::manager::global_manager().lock()
+                            {
+                                mgr.reload_plugin(Box::new(inst));
                             }
                         }
                     }
@@ -235,12 +245,17 @@ mod tests {
 
     #[test]
     fn test_load_folder_based_script() {
-        let temp_dir = std::env::temp_dir().join(format!("quill_lua_folder_{}", std::process::id()));
+        let temp_dir =
+            std::env::temp_dir().join(format!("quill_lua_folder_{}", std::process::id()));
         let plugin_dir = temp_dir.join("test_modular");
         let _ = fs::create_dir_all(&plugin_dir);
 
         let sub_module = plugin_dir.join("sub.lua");
-        fs::write(&sub_module, "local M = {}\nfunction M.get_val() return 42 end\nreturn M").unwrap();
+        fs::write(
+            &sub_module,
+            "local M = {}\nfunction M.get_val() return 42 end\nreturn M",
+        )
+        .unwrap();
 
         let init_file = plugin_dir.join("init.lua");
         fs::write(

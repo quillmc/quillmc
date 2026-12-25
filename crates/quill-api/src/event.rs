@@ -3,7 +3,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EventPriority {
     Lowest = 0,
@@ -71,7 +73,8 @@ impl EventContext {
     }
 
     pub fn set_str(&mut self, key: impl Into<String>, value: impl Into<String>) {
-        self.values.insert(key.into(), SharedValue::Str(value.into()));
+        self.values
+            .insert(key.into(), SharedValue::Str(value.into()));
     }
 
     pub fn get_i64(&self, key: &str) -> Option<i64> {

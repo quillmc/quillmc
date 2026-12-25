@@ -844,7 +844,10 @@ impl Hub {
         if container == 0 {
             return guest.menu_slot(slot as usize);
         }
-        let menu = guest.menu.as_ref().filter(|menu| menu.window == container)?;
+        let menu = guest
+            .menu
+            .as_ref()
+            .filter(|menu| menu.window == container)?;
         menu.sent.get(slot as usize).cloned().flatten()
     }
 
@@ -4004,15 +4007,22 @@ impl Hub {
                 S::MovePlayerPos(p) => {
                     let from = self.guests[i].position;
                     let to = [p.x, p.y, p.z];
-                    if quill_runtime::on_player_move(self.guests[i].uuid, &self.guests[i].name, from, to) {
-                        self.guests[i].send(&play::Clientbound::PlayerPosition(play::PlayerPosition {
-                            teleport: 0,
-                            position: from,
-                            delta: [0.0, 0.0, 0.0],
-                            yaw: self.guests[i].yaw,
-                            pitch: self.guests[i].pitch,
-                            relatives: 0,
-                        }));
+                    if quill_runtime::on_player_move(
+                        self.guests[i].uuid,
+                        &self.guests[i].name,
+                        from,
+                        to,
+                    ) {
+                        self.guests[i].send(&play::Clientbound::PlayerPosition(
+                            play::PlayerPosition {
+                                teleport: 0,
+                                position: from,
+                                delta: [0.0, 0.0, 0.0],
+                                yaw: self.guests[i].yaw,
+                                pitch: self.guests[i].pitch,
+                                relatives: 0,
+                            },
+                        ));
                     } else {
                         self.move_player(i, Some([p.x, p.y, p.z]), None, p.flags, ctx, events);
                     }
@@ -4020,15 +4030,22 @@ impl Hub {
                 S::MovePlayerPosRot(p) => {
                     let from = self.guests[i].position;
                     let to = [p.x, p.y, p.z];
-                    if quill_runtime::on_player_move(self.guests[i].uuid, &self.guests[i].name, from, to) {
-                        self.guests[i].send(&play::Clientbound::PlayerPosition(play::PlayerPosition {
-                            teleport: 0,
-                            position: from,
-                            delta: [0.0, 0.0, 0.0],
-                            yaw: self.guests[i].yaw,
-                            pitch: self.guests[i].pitch,
-                            relatives: 0,
-                        }));
+                    if quill_runtime::on_player_move(
+                        self.guests[i].uuid,
+                        &self.guests[i].name,
+                        from,
+                        to,
+                    ) {
+                        self.guests[i].send(&play::Clientbound::PlayerPosition(
+                            play::PlayerPosition {
+                                teleport: 0,
+                                position: from,
+                                delta: [0.0, 0.0, 0.0],
+                                yaw: self.guests[i].yaw,
+                                pitch: self.guests[i].pitch,
+                                relatives: 0,
+                            },
+                        ));
                     } else {
                         let (pos, rot) = ([p.x, p.y, p.z], (p.yaw, p.pitch));
                         self.move_player(i, Some(pos), Some(rot), p.flags, ctx, events);
@@ -4078,7 +4095,11 @@ impl Hub {
                         item,
                         Some(p.id),
                         None,
-                    ) || quill_runtime::on_entity_attack(self.guests[i].uuid, &self.guests[i].name, p.id) {
+                    ) || quill_runtime::on_entity_attack(
+                        self.guests[i].uuid,
+                        &self.guests[i].name,
+                        p.id,
+                    ) {
                         continue;
                     }
                     if !self.anticheat_attack(i, p.id, events) {
@@ -4293,7 +4314,8 @@ impl Hub {
                 // handleUseItem uses the player's position and known movement now:
                 // a later move must not overtake a throw before the game runs it.
                 S::UseItem(p) => {
-                    let item = equipment_source(&self.guests[i], p.hand as usize).map(|s| s.item.to_string());
+                    let item = equipment_source(&self.guests[i], p.hand as usize)
+                        .map(|s| s.item.to_string());
                     if quill_runtime::on_player_interact(
                         self.guests[i].uuid,
                         &self.guests[i].name,
@@ -4315,7 +4337,8 @@ impl Hub {
                 // refused: the block went down without the place sound that only the
                 // placer's client plays (BlockItem.place's playSound(player, ...)).
                 S::UseItemOn(p) => {
-                    let item = equipment_source(&self.guests[i], p.hand as usize).map(|s| s.item.to_string());
+                    let item = equipment_source(&self.guests[i], p.hand as usize)
+                        .map(|s| s.item.to_string());
                     if quill_runtime::on_player_interact(
                         self.guests[i].uuid,
                         &self.guests[i].name,
@@ -4333,7 +4356,8 @@ impl Hub {
                 // handleInteract is the game's too, like handleAttack above: a move queued
                 // behind it waits for the next tick.
                 S::Interact(p) => {
-                    let item = equipment_source(&self.guests[i], p.hand as usize).map(|s| s.item.to_string());
+                    let item = equipment_source(&self.guests[i], p.hand as usize)
+                        .map(|s| s.item.to_string());
                     if quill_runtime::on_player_interact(
                         self.guests[i].uuid,
                         &self.guests[i].name,
@@ -4417,11 +4441,20 @@ impl Hub {
                     events.push(HostEvent::Packet(conn, Box::new(S::ContainerClick(p))));
                 }
                 S::ContainerClose(p) => {
-                    quill_runtime::on_inventory_close(self.guests[i].uuid, &self.guests[i].name, p.container);
+                    quill_runtime::on_inventory_close(
+                        self.guests[i].uuid,
+                        &self.guests[i].name,
+                        p.container,
+                    );
                     events.push(HostEvent::Packet(conn, Box::new(S::ContainerClose(p))));
                 }
                 S::CustomPayload(p) => {
-                    if quill_runtime::on_plugin_message(self.guests[i].uuid, &self.guests[i].name, &p.channel, &p.data) {
+                    if quill_runtime::on_plugin_message(
+                        self.guests[i].uuid,
+                        &self.guests[i].name,
+                        &p.channel,
+                        &p.data,
+                    ) {
                         continue;
                     }
                     events.push(HostEvent::Packet(conn, Box::new(S::CustomPayload(p))));

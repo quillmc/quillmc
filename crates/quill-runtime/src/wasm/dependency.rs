@@ -20,7 +20,8 @@ pub struct ResolutionError {
 pub fn resolve_plugin_order(
     plugins: Vec<DiscoveredPlugin>,
 ) -> (Vec<DiscoveredPlugin>, Vec<ResolutionError>) {
-    let mut available_names: HashSet<String> = plugins.iter().map(|p| p.manifest.name.clone()).collect();
+    let mut available_names: HashSet<String> =
+        plugins.iter().map(|p| p.manifest.name.clone()).collect();
     let mut errors: Vec<ResolutionError> = Vec::new();
 
     // 1. Verify required dependencies, repeating so a plugin whose dependency
@@ -120,7 +121,8 @@ pub fn resolve_plugin_order(
     }
 
     // Build ordered list
-    let mut indexed_plugins: Vec<Option<DiscoveredPlugin>> = valid_plugins.into_iter().map(Some).collect();
+    let mut indexed_plugins: Vec<Option<DiscoveredPlugin>> =
+        valid_plugins.into_iter().map(Some).collect();
     let mut result = Vec::with_capacity(n);
     for idx in ordered_indices {
         if let Some(p) = indexed_plugins[idx].take() {

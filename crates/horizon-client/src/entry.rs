@@ -36,10 +36,16 @@ pub fn main_with(mods: crate::mod_api::Mods) {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     let is_server_bin = std::env::current_exe()
         .ok()
-        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().contains("server")))
+        .and_then(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().contains("server"))
+        })
         .unwrap_or(false);
     let is_dedicated = args.iter().any(|a| a == "--dedicated")
-        || (is_server_bin && !args.iter().any(|a| a == "--help" || a == "-h" || a == "--launch-api"));
+        || (is_server_bin
+            && !args
+                .iter()
+                .any(|a| a == "--help" || a == "-h" || a == "--launch-api"));
     if is_dedicated && !args.iter().any(|a| a == "--dedicated") {
         args.push("--dedicated".into());
     }

@@ -18,8 +18,7 @@ fn listeners() -> &'static Mutex<HashMap<u64, TcpListener>> {
 }
 
 pub fn tcp_listen(host: &str, port: u16) -> Result<u64, String> {
-    let listener =
-        TcpListener::bind((host, port)).map_err(|e| format!("bind failed: {e}"))?;
+    let listener = TcpListener::bind((host, port)).map_err(|e| format!("bind failed: {e}"))?;
     listener
         .set_nonblocking(true)
         .map_err(|e| format!("nonblocking failed: {e}"))?;
@@ -97,7 +96,9 @@ pub fn tcp_send(id: u64, data: &[u8]) -> Result<usize, String> {
     let mut map = connections()
         .lock()
         .map_err(|_| "connection lock poisoned".to_string())?;
-    let stream = map.get_mut(&id).ok_or_else(|| "unknown connection".to_string())?;
+    let stream = map
+        .get_mut(&id)
+        .ok_or_else(|| "unknown connection".to_string())?;
     stream
         .write_all(data)
         .map_err(|e| format!("write failed: {e}"))?;
@@ -109,7 +110,9 @@ pub fn tcp_recv(id: u64, max_len: usize, timeout_ms: u64) -> Result<Vec<u8>, Str
     let mut map = connections()
         .lock()
         .map_err(|_| "connection lock poisoned".to_string())?;
-    let stream = map.get_mut(&id).ok_or_else(|| "unknown connection".to_string())?;
+    let stream = map
+        .get_mut(&id)
+        .ok_or_else(|| "unknown connection".to_string())?;
     let _ = stream.set_read_timeout(Some(Duration::from_millis(timeout_ms.max(1))));
     let mut buf = vec![0u8; max_len.clamp(1, 1 << 20)];
     match stream.read(&mut buf) {
@@ -118,7 +121,10 @@ pub fn tcp_recv(id: u64, max_len: usize, timeout_ms: u64) -> Result<Vec<u8>, Str
             buf.truncate(n);
             Ok(buf)
         }
-        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
+        Err(e)
+            if e.kind() == std::io::ErrorKind::WouldBlock
+                || e.kind() == std::io::ErrorKind::TimedOut =>
+        {
             Err("timeout".to_string())
         }
         Err(e) => Err(format!("read failed: {e}")),

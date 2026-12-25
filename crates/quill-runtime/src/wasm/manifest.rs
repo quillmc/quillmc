@@ -51,6 +51,12 @@ pub fn parse_capabilities(content: &str) -> Option<Vec<quill_api::virtual_world:
     }
 }
 
+impl PluginManifest {
+    pub fn from_toml(content: &str) -> Result<Self, toml::de::Error> {
+        toml::from_str(content)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::parse_capabilities;
@@ -67,11 +73,5 @@ mod tests {
             parse_capabilities("name = \"x\"\ncapabilities = [\"hudx\"]\n"),
             Some(Vec::new())
         );
-    }
-}
-
-impl PluginManifest {
-    pub fn from_toml(content: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(content)
     }
 }

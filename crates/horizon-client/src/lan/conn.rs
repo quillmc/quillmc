@@ -1049,10 +1049,8 @@ fn serve_login(
         .forwarding_secret
         .as_deref()
         .filter(|_| online.is_none() && !c.is_memory());
-    let bungeecord = shared.bungeecord()
-        && online.is_none()
-        && forwarding.is_none()
-        && !c.is_memory();
+    let bungeecord =
+        shared.bungeecord() && online.is_none() && forwarding.is_none() && !c.is_memory();
     // `ServerLoginPacketListenerImpl.handleHello`: the integrated server's own player
     // (the name matches `getSingleplayerProfile`) logs in as that profile — the account's
     // UUID — never as an offline profile made from the name. Every other memory player
